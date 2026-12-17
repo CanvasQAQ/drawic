@@ -218,7 +218,10 @@ export function buildConnectivity(
     if (annotation.netId) {
       graph.union(key, netGraphKey(annotation.netId));
     }
-    if (annotation.wireId) {
+    if (annotation.pinAnchor) {
+      const { deviceId, pinId } = annotation.pinAnchor;
+      graph.union(key, pinEndpointKey(deviceId, pinId));
+    } else if (annotation.wireId) {
       graph.union(key, wireGraphKey(annotation.wireId));
     } else {
       for (const segment of segments) {

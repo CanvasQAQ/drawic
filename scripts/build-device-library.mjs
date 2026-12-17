@@ -521,6 +521,7 @@ const referencePrefixes = {
   "variable-inductor": "L",
   "center-tap-inductor": "L",
   "voltage-source": "V",
+  "ac-voltage-source": "V",
   "pulse-voltage-source": "V",
   "current-source": "I",
   diode: "D",
@@ -541,6 +542,7 @@ const defaultValues = {
   "variable-inductor": "1m",
   "center-tap-inductor": "1m",
   "voltage-source": "DC 5",
+  "ac-voltage-source": "AC 1",
   "pulse-voltage-source": "PULSE",
   "current-source": "DC 1m",
   diode: "D",
@@ -613,7 +615,7 @@ function createDevice(entry, markup, sourceManifest, options = {}) {
     variantId: variant,
     title: options.title ?? entry.label,
     category: entry.category,
-    keywords: searchTerms(entry, variant, options.variantOf),
+    keywords: entry.keywords ?? searchTerms(entry, variant, options.variantOf),
     electrical: Boolean(entry.electrical),
     palette: Boolean(entry.palette),
     ...(entry.referenceLabel === false ? { referenceLabel: false } : {}),
@@ -692,6 +694,19 @@ export async function buildDeviceLibrary() {
       );
     }
   }
+  // Keep Drawic-authored sources separate from the supplied artwork ledger.
+  const originalsRoot = resolve("src/renderer/assets/device-originals");
+  const originals = JSON.parse(await readFile(join(originalsRoot, "manifest.json"), "utf8"));
+  for (const entry of originals.entries) {
+    const markup = await readFile(join(originalsRoot, entry.file), "utf8");
+    const device = createDevice(entry, markup, originals, {
+      sourceFile: "device-originals/" + entry.file,
+    });
+    if (device.artwork.sourceSha256 !== entry.sha256) {
+      throw new Error("Original symbol hash mismatch: " + entry.file);
+    }
+    devices.push(device);
+  }
   devices.sort((a, b) => a.id.localeCompare(b.id));
 
   const ids = new Set();
@@ -729,7 +744,7 @@ export async function buildDeviceLibrary() {
     source: {
       collection: manifest.collection,
       manifestVersion: manifest.manifestVersion,
-      entryCount: manifest.entries.length,
+      entryCount: manifest.entries.length + originals.entries.length,
     },
     devices,
   };

@@ -1,4 +1,5 @@
-import { Button, ownsShortcut } from "../ui";
+import { Button, IconButton, ownsShortcut } from "../ui";
+import { createPortal } from "react-dom";
 import React, {
   useEffect,
   useMemo,
@@ -7,7 +8,9 @@ import React, {
   type PointerEvent as ReactPointerEvent,
   type WheelEvent as ReactWheelEvent,
 } from "react";
-import { buildConnectivity, selectedNetworkIds } from "../../core/connectivity";
+import { buildSchematicImage } from "../../core/export/svg";
+import { circuitOrigin, copyCircuit, createPasteConflictCheck, hasCopyableSelection, prepareCircuitPaste } from "../../core/duplicateSelection";
+import { buildConnectivity, selectedNetworkIds, type ConnectivityResult } from "../../core/connectivity";
 import {
   GRID_SIZE,
   distance,
@@ -15,18 +18,19 @@ import {
   nodeSelectionBounds,
   nodeLabelVisible,
   nodePinPosition,
+  pointOnSegment,
   pointsEqual,
   roundToGrid,
+  segmentIntersection,
   snapPoint,
   symbolLabelPosition,
   symbolTransform,
 } from "../../core/geometry";
-import {
-  referenceFromRichTextRuns,
-  richTextRunsForReference,
-} from "../../core/richText";
+import { suggestedReference } from "../../core/library";
+import { componentLabelRuns, defaultReferenceLayout, referenceFromRichTextRuns } from "../../core/richText";
 import { routeWireGeometry } from "../../core/routing";
 import {
+  dragSegment,
   pathInkBounds,
   planNodeMove,
   resolveWirePoints,
@@ -48,9 +52,12 @@ import {
 } from "../../core/textRuns";
 import { resolvePaintOrder, type LayerDirection } from "../../core/zOrder";
 import {
+  DEFAULT_TYPOGRAPHY,
   effectiveNameFontSize,
   effectiveValueFontSize,
+  fontStack,
   labelTextBounds,
+  layoutNodeLabels,
   translateNodeLabelLayouts,
 } from "../../core/labels";
 import type {
@@ -94,6 +101,7 @@ import { ComponentTextLabel } from "./ComponentTextLabel";
 import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
 import { RichTextTspans } from "./RichTextTspans";
 import { COLOR_SWATCHES, SHAPE_PALETTE } from "../quickPalette";
+import "./canvasInteraction.css";
 
 const BASE_WIDTH = 1600;
 const BASE_HEIGHT = 1000;
@@ -102,8 +110,7 @@ const DEFAULT_ZOOM = 3;
 const MIN_VIEW_WIDTH = 320;
 const MAX_VIEW_WIDTH = 5200;
 const RICH_INLINE_TOOLBAR_HEIGHT = 34;
-// Toolbar plus one line box: enough for the 12px/1.35 editor text plus padding
-// and the 1px border, so a single-line edit is never clipped.
+// Minimum single-line box, expanded below for larger diagram fonts.
 const RICH_INLINE_TEXT_HEIGHT = 26;
 const SNAP_PIXELS = 13;
 
@@ -120,6 +127,16 @@ export interface Viewport {
 }
 
 interface SchematicCanvasProps {
+  pastePreview?: DrawingPage | null;
+  canPaste?: boolean;
+  onCopyCircuit?: (selection: readonly SelectionRef[]) => void;
+  onSelectNets?: (selection: readonly SelectionRef[]) => void;
+  onStartPaste?: () => void;
+  onCommitCircuit?: (prepared: DrawingPage, delta: Point) => void;
+  onCancelPaste?: () => void;
+  pageConnectivity?: ConnectivityResult;
+  viewControlsHost?: HTMLElement | null;
+  diagnosticPin?: ConnectionAnchor | null;
   shortcutsEnabled?: boolean;
   onGestureChange?: (busy: boolean) => void;
   page: DrawingPage;
@@ -219,6 +236,7 @@ interface DragState {
   nodeIds: string[];
   delta: Point;
   duplicate: boolean;
+  copy?: DrawingPage;
 }
 
 interface MarqueeState {
@@ -230,14 +248,6 @@ interface MarqueeState {
 interface ViewportMarqueeState {
   start: Point;
   current: Point;
-}
-
-interface WireDraft {
-  start: Point;
-  current: Point;
-  startAnchor?: ConnectionAnchor;
-  endAnchor?: ConnectionAnchor;
-  startWireId?: string;
 }
 
 interface SegmentDrag {
@@ -347,6 +357,46 @@ interface SnapResult {
   wireId?: string;
 }
 
+/** Crossings can be off-grid, especially after a wire follows a pin. */
+function junctionTarget(
+  pointer: Point,
+  connectivity: ConnectivityResult,
+  tolerance: number,
+) {
+  const nearby = connectivity.segments.filter(({ start, end }) =>
+    pointOnSegment(pointer, start, end, tolerance),
+  );
+  let closest: Point | null = null;
+  let best = tolerance;
+  for (let i = 0; i < nearby.length; i++) {
+    const a = nearby[i]!;
+    for (let j = i + 1; j < nearby.length; j++) {
+      const b = nearby[j]!;
+      if (connectivity.networkIdByWire.get(a.wireId) === connectivity.networkIdByWire.get(b.wireId)) {
+        continue;
+      }
+      // Collinear contacts have no unique crossing. Keep the normal grid snap.
+      const candidate = segmentIntersection(a.start, a.end, b.start, b.end) ?? snapPoint(pointer);
+      const delta = distance(pointer, candidate);
+      if (
+        delta <= best &&
+        pointOnSegment(candidate, a.start, a.end) &&
+        pointOnSegment(candidate, b.start, b.end)
+      ) {
+        closest = candidate;
+        best = delta;
+      }
+    }
+  }
+  if (!closest) return null;
+  const networks = new Set<string>();
+  for (const { wireId, start, end } of nearby) {
+    const network = connectivity.networkIdByWire.get(wireId);
+    if (network && pointOnSegment(closest, start, end)) networks.add(network);
+  }
+  return { point: closest, networks };
+}
+
 function isSelected(
   selection: readonly SelectionRef[],
   kind: SelectionRef["kind"],
@@ -430,55 +480,10 @@ function clamp(value: number, minimum: number, maximum: number): number {
   return Math.min(maximum, Math.max(minimum, value));
 }
 
-export function dragSegment(wire: Wire, segmentIndex: number, delta: Point): Point[] {
-  const points = wire.points.map((point) => ({ ...point }));
-  const start = points[segmentIndex];
-  const end = points[segmentIndex + 1];
-  if (!start || !end) {
-    return points;
-  }
-  const startAnchored = segmentIndex === 0 && wire.start.kind !== "open";
-  const endAnchored =
-    segmentIndex === wire.points.length - 2 && wire.end.kind !== "open";
-  if (start.y === end.y) {
-    const y = roundToGrid(start.y + delta.y);
-    if (startAnchored && endAnchored) {
-      points.splice(segmentIndex + 1, 0, { x: start.x, y }, { x: end.x, y });
-    } else if (startAnchored) {
-      end.y = y;
-      points.splice(segmentIndex + 1, 0, { x: start.x, y });
-    } else if (endAnchored) {
-      start.y = y;
-      points.splice(segmentIndex + 1, 0, { x: end.x, y });
-    } else {
-      start.y = y;
-      end.y = y;
-    }
-  } else if (start.x === end.x) {
-    const x = roundToGrid(start.x + delta.x);
-    if (startAnchored && endAnchored) {
-      points.splice(segmentIndex + 1, 0, { x, y: start.y }, { x, y: end.y });
-    } else if (startAnchored) {
-      end.x = x;
-      points.splice(segmentIndex + 1, 0, { x, y: start.y });
-    } else if (endAnchored) {
-      start.x = x;
-      points.splice(segmentIndex + 1, 0, { x, y: end.y });
-    } else {
-      start.x = x;
-      end.x = x;
-    }
-  }
-  return points.filter((point, index) => {
-    if (index === 0) {
-      return true;
-    }
-    return !pointsEqual(points[index - 1]!, point, 0.01);
-  });
-}
+export { dragSegment };
 
-export function zoomViewport(view: Viewport, center: Point, factor: number): Viewport {
-  const width = clamp(view.width * factor, MIN_VIEW_WIDTH, MAX_VIEW_WIDTH);
+export function zoomViewport(view: Viewport, center: Point, factor: number, widthRatio = 1): Viewport {
+  const width = clamp(view.width * factor, MIN_VIEW_WIDTH * widthRatio, MAX_VIEW_WIDTH * widthRatio);
   const scale = width / view.width;
   const height = view.height * scale;
   const ratioX = (center.x - view.x) / view.width;
@@ -539,6 +544,7 @@ export function fitViewportToBounds(
   bounds: { minX: number; minY: number; maxX: number; maxY: number },
   aspectRatio: number,
   padding = 64,
+  widthRatio = 1,
 ): Viewport {
   const contentWidth = Math.max(GRID_SIZE * 8, bounds.maxX - bounds.minX + padding * 2);
   const contentHeight = Math.max(GRID_SIZE * 8, bounds.maxY - bounds.minY + padding * 2);
@@ -548,7 +554,7 @@ export function fitViewportToBounds(
     height = contentHeight;
     width = height * aspectRatio;
   }
-  width = Math.max(MIN_VIEW_WIDTH, width);
+  width = Math.max(MIN_VIEW_WIDTH * widthRatio, width);
   height = width / Math.max(0.1, aspectRatio);
   const centerX = (bounds.minX + bounds.maxX) / 2;
   const centerY = (bounds.minY + bounds.maxY) / 2;
@@ -564,6 +570,7 @@ export function focusViewportToMarquee(
   start: Point,
   current: Point,
   aspectRatio: number,
+  widthRatio = 1,
 ): Viewport {
   return fitViewportToBounds(
     {
@@ -574,6 +581,7 @@ export function focusViewportToMarquee(
     },
     aspectRatio,
     8,
+    widthRatio,
   );
 }
 
@@ -803,6 +811,7 @@ function CanvasInlineEditor({
   width,
   height,
   value,
+  textStyle,
   multiline,
   onCommit,
   onCancel,
@@ -813,6 +822,7 @@ function CanvasInlineEditor({
   width: number;
   height: number;
   value: string;
+  textStyle: React.CSSProperties;
   multiline: boolean;
   onCommit: (value: string) => void;
   onCancel: () => void;
@@ -858,7 +868,7 @@ function CanvasInlineEditor({
       className="canvas-inline-editor-object"
       onPointerDown={(event) => event.stopPropagation()}
     >
-      <div className="canvas-inline-editor">
+      <div className="canvas-inline-editor" style={textStyle}>
         {multiline ? (
           <textarea
             autoFocus
@@ -902,6 +912,16 @@ function CanvasInlineEditor({
 }
 
 export function SchematicCanvas({
+  pastePreview,
+  canPaste,
+  onCopyCircuit,
+  onSelectNets,
+  onStartPaste,
+  onCommitCircuit,
+  onCancelPaste,
+  pageConnectivity,
+  diagnosticPin,
+  viewControlsHost,
   page,
   typography,
   library,
@@ -934,7 +954,11 @@ export function SchematicCanvas({
   onInlineEditingChange, onGestureChange, shortcutsEnabled = true,
 }: SchematicCanvasProps) {
   const svgRef = useRef<SVGSVGElement>(null);
-  const viewportSizeRef = useRef<{ width: number; height: number } | null>(null);
+  const viewportSizeRef = useRef<{
+    width: number;
+    height: number;
+    initialWidth: number;
+  } | null>(null);
   const viewportMarqueeRef = useRef<ViewportMarqueeState | null>(null);
   const viewportMoveCleanupRef = useRef<(() => void) | null>(null);
   const [view, setView] = useState<Viewport>({
@@ -943,12 +967,12 @@ export function SchematicCanvas({
     width: BASE_WIDTH / DEFAULT_ZOOM,
     height: BASE_HEIGHT / DEFAULT_ZOOM,
   });
-  const [pointer, setPointer] = useState<Point>({ x: 0, y: 0 });
+  const [pointer, setPointer] = useState<Point | null>(null);
   const [drag, setDrag] = useState<DragState | null>(null);
   const [marquee, setMarquee] = useState<MarqueeState | null>(null);
   const [viewportMarquee, setViewportMarquee] =
     useState<ViewportMarqueeState | null>(null);
-  const [wireDraft, setWireDraft] = useState<WireDraft | null>(null);
+  const [wireDraft, setWireDraft] = useState<SnapResult | null>(null);
   const [segmentDrag, setSegmentDrag] = useState<SegmentDrag | null>(null);
   const [shapeDraft, setShapeDraft] = useState<ShapeDraft | null>(null);
   const [labelDrag, setLabelDrag] = useState<LabelDragState | null>(null);
@@ -979,9 +1003,6 @@ export function SchematicCanvas({
     );
   }, [inlineEditor, onInlineEditingChange]);
 
-  useEffect(() => {
-    setContextMenu(null);
-  }, [page.id]);
   const [gridVisible, setGridVisible] = useState(() => {
     try {
       return window.localStorage.getItem("drawic-canvas-grid") !== "off";
@@ -993,15 +1014,38 @@ export function SchematicCanvas({
   const [spacePressed, setSpacePressed] = useState(false);
   const [hovered, setHovered] = useState<SelectionRef | null>(null);
   const [duplicateSourceId, setDuplicateSourceId] = useState<string | null>(null);
-  const [duplicatePointerActive, setDuplicatePointerActive] = useState(false);
   const [placementRotation, setPlacementRotation] = useState<Rotation>(0);
   const [duplicateRotationOffset, setDuplicateRotationOffset] = useState<Rotation>(0);
-  const gestureBusy = Boolean(drag || marquee || wireDraft || segmentDrag || shapeDraft || labelDrag || annotationDrag || shapeDrag || shapeResize || noteTextDrag || inlineEditor);
+  const fragment = pastePreview ?? drag?.copy;
+  const previewImage = useMemo(() => {
+    if (!fragment) return null;
+    const { svg, ...bounds } = buildSchematicImage(fragment, library, {
+      includeBackground: false,
+      ...(typography ? { typography } : {}),
+    });
+    return {
+      ...bounds, origin: circuitOrigin(fragment),
+      href: "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg),
+    };
+  }, [fragment, library, typography]);
+  function placementDelta(point: Point) {
+    const origin = previewImage!.origin;
+    return snapPoint({ x: point.x - origin.x, y: point.y - origin.y });
+  }
+  const pasteOffset = previewImage ? drag?.copy ? drag.delta :
+    placementDelta(pointer ?? { x: view.x + view.width / 2, y: view.y + view.height / 2 }) : null;
+  const conflict = useMemo(() => fragment && createPasteConflictCheck(page, fragment, library),
+    [page, fragment, library]);
+  const blocked = Boolean(pasteOffset && conflict?.(pasteOffset));
+  function commitAt(prepared: DrawingPage, delta: Point) {
+    if (conflict && !conflict(delta)) onCommitCircuit?.(prepared, delta);
+  }
+
+  const gestureBusy = Boolean(pastePreview || drag || marquee || wireDraft || segmentDrag || shapeDraft || labelDrag || annotationDrag || shapeDrag || shapeResize || noteTextDrag || inlineEditor);
   React.useLayoutEffect(() => {
     onGestureChange?.(gestureBusy);
     return () => onGestureChange?.(false);
   }, [gestureBusy,onGestureChange]);
-  const previousToolRef = useRef(tool);
   const activeDuplicateSourceId =
     tool === "duplicate" ? duplicateSourceId : null;
   const symbols = useMemo(() => new Map(library.map((symbol) => [symbol.id, symbol])), [library]);
@@ -1017,12 +1061,13 @@ export function SchematicCanvas({
   );
   const displayPage = useMemo(
     () => {
+      if (drag?.copy) return page;
       if (drag && !drag.duplicate) {
         return planNodeMove(page, library, movingNodeIds, drag.delta);
       }
       const sourceId = drag?.duplicate
         ? drag.nodeIds[0]
-        : tool === "duplicate" && duplicatePointerActive
+        : tool === "duplicate" && pointer
           ? activeDuplicateSourceId
           : null;
       const source = sourceId
@@ -1030,7 +1075,7 @@ export function SchematicCanvas({
         : undefined;
       const delta = drag?.duplicate
         ? drag.delta
-        : source
+        : source && pointer
           ? {
               x: snapPoint(pointer).x - source.x,
               y: snapPoint(pointer).y - source.y,
@@ -1059,7 +1104,6 @@ export function SchematicCanvas({
     },
     [
       drag,
-      duplicatePointerActive,
       activeDuplicateSourceId,
       duplicateRotationOffset,
       library,
@@ -1070,8 +1114,8 @@ export function SchematicCanvas({
     ],
   );
   const connectivity = useMemo(
-    () => buildConnectivity(displayPage, library),
-    [displayPage, library],
+    () => displayPage === page && pageConnectivity ? pageConnectivity : buildConnectivity(displayPage, library),
+    [displayPage, library, page, pageConnectivity],
   );
   const wireSnapSegments = useMemo(
     () =>
@@ -1089,8 +1133,36 @@ export function SchematicCanvas({
   );
   const hopPositions = useMemo(() => wireHops(connectivity), [connectivity]);
   const overlapRanges = useMemo(() => wireOverlaps(connectivity), [connectivity]);
+  const viewport = viewportSizeRef.current;
+  // The first measured viewport defines 100%. Resizing a panel changes the
+  // visible area in world coordinates, never the number of pixels per unit.
+  const widthRatio = viewport ? viewport.width / viewport.initialWidth : 1;
+  const unitsPerPixel = viewport ? view.width / viewport.width : 1;
+  const snapTolerance = Math.max(8, SNAP_PIXELS * unitsPerPixel);
+  const zoomPercent = Math.round((BASE_WIDTH * widthRatio / view.width) * 100);
+
+  function findPin(anchor?: ConnectionAnchor | null) {
+    return anchor
+      ? connectivity.pinTerminals.find(({ node, symbol, pinIndex }) =>
+          node.id === anchor.deviceId && symbol.pins[pinIndex]?.key === anchor.pinId)
+      : undefined;
+  }
+  const diagnostic = findPin(diagnosticPin);
+  const activePoint = pan || spacePressed || contextMenu ? null : pointer;
+  const wireTarget = tool === "wire" && activePoint ? snapWirePoint(activePoint) : null;
+  const pinTarget = findPin(wireTarget?.anchor);
+  const wireNetwork = pinTarget
+    ? connectivity.networkIdByPin.get(pinTarget.key)
+    : wireTarget?.wireId
+      ? connectivity.networkIdByWire.get(wireTarget.wireId)
+      : undefined;
+  const junction = tool === "junction" && activePoint
+    ? junctionTarget(activePoint, connectivity, snapTolerance)
+    : null;
 
   const highlightedNetworks = useMemo(() => {
+    if (tool === "wire") return new Set(wireNetwork ? [wireNetwork] : []);
+    if (tool === "junction") return junction?.networks ?? new Set<string>();
     const networks = selectedNetworkIds(connectivity, selection);
     const relevant = hovered ? [...selection, hovered] : selection;
     for (const item of relevant) {
@@ -1110,7 +1182,7 @@ export function SchematicCanvas({
       });
     }
     return networks;
-  }, [connectivity, selection, hovered, displayPage.nodes, symbols]);
+  }, [connectivity, selection, hovered, displayPage.nodes, symbols, tool, wireNetwork, junction]);
 
   useEffect(() => {
     if (!shortcutsEnabled) return;
@@ -1130,24 +1202,11 @@ export function SchematicCanvas({
         event.preventDefault();
       }
       if (event.key === "Escape") {
-        setDrag(null);
-        setMarquee(null);
-        setViewportMarquee(null);
-        viewportMarqueeRef.current = null;
-        stopViewportMoveTracking();
-        setWireDraft(null);
-        setSegmentDrag(null);
-        setShapeDraft(null);
-        setLabelDrag(null);
-        setAnnotationDrag(null);
-        setShapeDrag(null);
-        setShapeResize(null);
-        setNoteTextDrag(null);
+        cancelPointer();
         setInlineEditor(null);
-        setPan(null);
       } else if ((event.ctrlKey || event.metaKey) && event.key === "0") {
         event.preventDefault();
-        setView({ x: 0, y: 0, width: BASE_WIDTH, height: BASE_HEIGHT });
+        resetZoom();
       } else if (event.key.toLowerCase() === "r" && placementSymbol) {
         event.preventDefault();
         setPlacementRotation(
@@ -1204,26 +1263,20 @@ export function SchematicCanvas({
     placementSymbol,
     symbols,
     tool,
+    widthRatio,
+    typography,
   ]);
 
-  useEffect(() => {
-    setWireDraft(null);
-    setSegmentDrag(null);
-    setShapeDraft(null);
-    setLabelDrag(null);
-    setAnnotationDrag(null);
-    setShapeDrag(null);
-    setShapeResize(null);
-    setNoteTextDrag(null);
-    setInlineEditor(null);
-    setMarquee(null);
-    setViewportMarquee(null);
-    viewportMarqueeRef.current = null;
-    stopViewportMoveTracking();
-    setDuplicateSourceId(null);
-    setDuplicatePointerActive(false);
-    setDuplicateRotationOffset(0);
+  React.useLayoutEffect(() => {
+    cancelPointer(Boolean(pastePreview));
+    setContextMenu(null);
+    setHovered(null);
     setPlacementRotation(0);
+    setSpacePressed(false);
+  }, [tool, page.id, placementSymbol?.id, shortcutsEnabled, pastePreview]);
+
+  useEffect(() => {
+    setInlineEditor(null);
   }, [page.id]);
 
   useEffect(() => {
@@ -1278,22 +1331,7 @@ export function SchematicCanvas({
     onInitialEditShapeConsumed?.();
   }, [initialEditShapeId, onInitialEditShapeConsumed, page.shapes]);
 
-  useEffect(() => {
-    setPlacementRotation(0);
-  }, [placementSymbol?.id]);
-
-  useEffect(() => {
-    const enteringDuplicate =
-      tool === "duplicate" && previousToolRef.current !== "duplicate";
-    previousToolRef.current = tool;
-    if (tool !== "duplicate" || enteringDuplicate) {
-      setDuplicateSourceId(null);
-      setDuplicatePointerActive(false);
-      setDuplicateRotationOffset(0);
-    }
-  }, [tool]);
-
-  useEffect(() => {
+  React.useLayoutEffect(() => {
     const svg = svgRef.current;
     if (!svg) {
       return;
@@ -1303,7 +1341,7 @@ export function SchematicCanvas({
         return;
       }
       const previousSize = viewportSizeRef.current;
-      viewportSizeRef.current = { width, height };
+      viewportSizeRef.current = { width, height, initialWidth: previousSize?.initialWidth ?? width };
       setView((current) =>
         previousSize
           ? resizeViewportToElement(current, previousSize, { width, height })
@@ -1332,6 +1370,24 @@ export function SchematicCanvas({
     return () => window.removeEventListener("resize", handleResize);
   }, []);
 
+  React.useLayoutEffect(() => {
+    if (!diagnosticPin || !diagnostic) return;
+    const { point } = diagnostic;
+    setView((current) => {
+      const margin = Math.min(current.width, current.height) * 0.1;
+      if (
+        point.x >= current.x + margin && point.x <= current.x + current.width - margin &&
+        point.y >= current.y + margin && point.y <= current.y + current.height - margin
+      ) return current;
+      return { ...current, x: point.x - current.width / 2, y: point.y - current.height / 2 };
+    });
+    if (tool === "wire") {
+      setWireDraft({ point, anchor: diagnosticPin });
+    }
+    // Only an explicit diagnostic action should move the view or start wiring.
+    // Drag previews and pointer cancellations must not re-arm the action.
+  }, [diagnosticPin, page.id, tool]);
+
   useEffect(() => stopViewportMoveTracking, []);
 
   function clientToSvg(event: { clientX: number; clientY: number }): Point {
@@ -1352,53 +1408,43 @@ export function SchematicCanvas({
       return;
     }
     const center = clientToSvg({ clientX, clientY });
-    setView((current) => zoomViewport(current, center, factor));
+    setView((current) => zoomViewport(current, center, factor, widthRatio));
   }
 
   function zoomAtCanvasCenter(factor: number): void {
-    const rect = svgRef.current?.getBoundingClientRect();
-    if (!rect) {
-      return;
-    }
-    zoomAt(rect.left + rect.width / 2, rect.top + rect.height / 2, factor);
+    setView((current) => zoomViewport(current, {
+      x: current.x + current.width / 2,
+      y: current.y + current.height / 2,
+    }, factor, widthRatio));
+  }
+
+  function resetZoom(): void {
+    const size = viewportSizeRef.current;
+    const width = BASE_WIDTH * widthRatio;
+    const height = size ? width * size.height / size.width : BASE_HEIGHT;
+    setView({ x: 0, y: 0, width, height });
   }
 
   function fitPageToContent(): void {
     const rect = svgRef.current?.getBoundingClientRect();
     const aspectRatio = rect?.width && rect.height ? rect.width / rect.height : BASE_WIDTH / BASE_HEIGHT;
-    setView(fitViewportToBounds(pageBounds(page, library, typography), aspectRatio));
+    setView(fitViewportToBounds(pageBounds(page, library, typography), aspectRatio, 64, widthRatio));
   }
 
   function snapWirePoint(point: Point): SnapResult {
-    const tolerance = currentSnapTolerance();
-    let closestPin: { point: Point; anchor: ConnectionAnchor; distance: number } | null = null;
-    for (const node of page.nodes) {
-      const symbol = symbols.get(node.symbolId);
-      if (!symbol) {
-        continue;
-      }
-      for (let index = 0; index < symbol.pins.length; index += 1) {
-        const pin = symbol.pins[index]!;
-        const pinPoint = nodePinPosition(node, symbol, index);
-        const candidateDistance = distance(point, pinPoint);
-        if (
-          candidateDistance <= tolerance &&
-          (!closestPin || candidateDistance < closestPin.distance)
-        ) {
-          closestPin = {
-            point: pinPoint,
-            anchor: { deviceId: node.id, pinId: pin.key },
-            distance: candidateDistance,
-          };
-        }
+    let closestPin: SnapResult | undefined;
+    let best = snapTolerance;
+    for (const pin of connectivity.pinTerminals) {
+      const delta = distance(point, pin.point);
+      if (delta <= best && (!closestPin || delta < best)) {
+        closestPin = {
+          point: pin.point,
+          anchor: { deviceId: pin.node.id, pinId: pin.symbol.pins[pin.pinIndex]!.key },
+        };
+        best = delta;
       }
     }
-    if (closestPin) {
-      return { point: closestPin.point, anchor: closestPin.anchor };
-    }
-
-    const match = snapToSegment(point, tolerance);
-    return match ?? { point: snapPoint(point) };
+    return closestPin ?? snapToSegment(point, snapTolerance) ?? { point: snapPoint(point) };
   }
 
   function snapToSegment(point: Point, tolerance: number, wireId?: string) {
@@ -1449,7 +1495,7 @@ export function SchematicCanvas({
   }
 
   function placeNetLabel(point: Point, wireId?: string): void {
-    const match = snapToSegment(point, currentSnapTolerance(), wireId);
+    const match = snapToSegment(point, snapTolerance, wireId);
     if (!match) return;
     const { x, y } = match.point;
     const baseline = match.vertical
@@ -1458,19 +1504,11 @@ export function SchematicCanvas({
     onAddAnnotation("net", baseline, match.wireId);
   }
 
-  function currentSnapTolerance(): number {
-    const rect = svgRef.current?.getBoundingClientRect();
-    return rect?.width
-      ? Math.max(8, (SNAP_PIXELS * view.width) / rect.width)
-      : SNAP_PIXELS;
-  }
-
   function snapNodeOriginToWire(
     origin: Point,
     symbol: SymbolDefinition,
     rotation: Rotation,
   ): Point {
-    const tolerance = currentSnapTolerance();
     const previewNode: ComponentNode = {
       id: "pin-wire-snap",
       symbolId: symbol.id,
@@ -1491,7 +1529,7 @@ export function SchematicCanvas({
         continue;
       }
       const pinDistance = distance(pin, contact);
-      if (pinDistance <= tolerance && (!closest || pinDistance < closest.distance)) {
+      if (pinDistance <= snapTolerance && (!closest || pinDistance < closest.distance)) {
         closest = { pin, contact, distance: pinDistance };
       }
     }
@@ -1518,7 +1556,6 @@ export function SchematicCanvas({
         )
         .map(({ wire }) => wire.id),
     );
-    const tolerance = currentSnapTolerance();
     let closest:
       | { pin: Point; contact: Point; distance: number }
       | undefined;
@@ -1544,7 +1581,7 @@ export function SchematicCanvas({
           continue;
         }
         const pinDistance = distance(pin, contact);
-        if (pinDistance <= tolerance && (!closest || pinDistance < closest.distance)) {
+        if (pinDistance <= snapTolerance && (!closest || pinDistance < closest.distance)) {
           closest = { pin, contact, distance: pinDistance };
         }
       }
@@ -1557,49 +1594,32 @@ export function SchematicCanvas({
       : delta;
   }
 
-  function finishWire(
-    current: Point,
-    endAnchor?: ConnectionAnchor,
-    endWireId?: string,
-  ): void {
+  function beginWireAt(point: Point, anchor?: ConnectionAnchor): void {
+    setPointer(point);
+    const end = anchor ? { point, anchor } : snapWirePoint(point);
     if (!wireDraft) {
+      setWireDraft(end);
       return;
     }
-    if (!pointsEqual(wireDraft.start, current, 0.1)) {
+    if (!pointsEqual(wireDraft.point, end.point, 0.1)) {
       onAddWire(
-        routeWireGeometry(
-          page,
-          library,
-          wireDraft.start,
-          current,
-          wireDraft.startAnchor,
-          endAnchor,
-        ),
+        routeWireGeometry(page, library, wireDraft.point, end.point, wireDraft.anchor, end.anchor),
         {
-          ...(wireDraft.startAnchor ? { startAnchor: wireDraft.startAnchor } : {}),
-          ...(endAnchor ? { endAnchor } : {}),
+          ...(wireDraft.anchor ? { startAnchor: wireDraft.anchor } : {}),
+          ...(end.anchor ? { endAnchor: end.anchor } : {}),
         },
         [
-          ...(wireDraft.startWireId ? [wireDraft.start] : []),
-          ...(endWireId ? [current] : []),
+          ...(wireDraft.wireId ? [wireDraft.point] : []),
+          ...(end.wireId ? [end.point] : []),
         ],
       );
     }
     setWireDraft(null);
   }
 
-  function beginWireAt(point: Point): void {
-    const snapped = snapWirePoint(point);
-    if (wireDraft) {
-      finishWire(snapped.point, snapped.anchor, snapped.wireId);
-      return;
-    }
-    setWireDraft({
-      start: snapped.point,
-      current: snapped.point,
-      ...(snapped.anchor ? { startAnchor: snapped.anchor } : {}),
-      ...(snapped.wireId ? { startWireId: snapped.wireId } : {}),
-    });
+  function placeJunction(point: Point): void {
+    const target = junctionTarget(point, connectivity, snapTolerance);
+    if (target) onAddJunction(target.point);
   }
 
   function beginPinPointer(
@@ -1625,12 +1645,7 @@ export function SchematicCanvas({
     }
     if (tool === "wire") {
       event.stopPropagation();
-      const anchor = { deviceId: node.id, pinId: symbol.pins[pinIndex]!.key };
-      if (wireDraft) {
-        finishWire(point, anchor);
-      } else {
-        setWireDraft({ start: point, current: point, startAnchor: anchor });
-      }
+      beginWireAt(point, { deviceId: node.id, pinId: symbol.pins[pinIndex]!.key });
     }
   }
 
@@ -1660,7 +1675,7 @@ export function SchematicCanvas({
       return;
     }
     if (tool === "junction") {
-      onAddJunction(snapPoint(point));
+      placeJunction(point);
       return;
     }
     if (tool === "net-label") {
@@ -1706,12 +1721,15 @@ export function SchematicCanvas({
         ? next.filter((entry) => entry.kind === "node").map((entry) => entry.id)
         : [nodeId];
     trySetPointerCapture(event.currentTarget, event.pointerId);
+    const duplicate = event.ctrlKey || event.metaKey;
+    const source = duplicate && onCommitCircuit ? copyCircuit(page, next, library) : null;
     setDrag({
+      ...(source ? { copy: prepareCircuitPaste(page, source, library) } : {}),
       origin: point,
       current: point,
-      nodeIds: event.ctrlKey || event.metaKey ? [nodeId] : nodeIds,
+      nodeIds,
       delta: { x: 0, y: 0 },
-      duplicate: event.ctrlKey || event.metaKey,
+      duplicate,
     });
   }
 
@@ -1720,6 +1738,7 @@ export function SchematicCanvas({
     wire: Wire,
     segmentIndex: number,
   ): void {
+    if (event.button !== 0 || spacePressed || tool !== "select" || placementSymbol) return;
     event.stopPropagation();
     trySetPointerCapture(event.currentTarget, event.pointerId);
     setSegmentDrag({
@@ -1845,6 +1864,7 @@ export function SchematicCanvas({
     shape: DrawingShape,
     handle: ShapeHandle,
   ): void {
+    if (event.button !== 0 || spacePressed || tool !== "select" || placementSymbol) return;
     event.stopPropagation();
     trySetPointerCapture(event.currentTarget, event.pointerId);
     setShapeResize({
@@ -1923,12 +1943,7 @@ export function SchematicCanvas({
     if (!alreadySelected) {
       onSelectionChange(nextSelection);
     }
-    setWireDraft(null);
-    setShapeDraft(null);
-    setAnnotationDrag(null);
-    setShapeDrag(null);
-    setShapeResize(null);
-    setNoteTextDrag(null);
+    cancelPointer();
     setInlineEditor(null);
     setContextMenu({ x: clientX, y: clientY, selection: nextSelection });
   }
@@ -1966,7 +1981,20 @@ export function SchematicCanvas({
       menuSelection.some((item) => item.kind === "node" || item.kind === "shape") ||
       textIds.length > 0;
 
+    const commands: ContextMenuEntry[] = [];
+    if (onSelectNets && menuSelection.some(item => item.kind === "wire")) {
+      commands.push({ kind: "item", id: "net", label: "Select net", onSelect: () => onSelectNets(menuSelection) });
+    }
+    if (onCopyCircuit && hasCopyableSelection(menuSelection)) {
+      commands.push({ kind: "item", id: "copy", label: "Copy", onSelect: () => onCopyCircuit(menuSelection) });
+    }
+    if (canPaste && onStartPaste) {
+      commands.push({ kind: "item", id: "paste", label: "Paste", onSelect: onStartPaste });
+    }
+    if (!menuSelection.length) return commands;
+    if (commands.length) commands.push("separator");
     const entries: ContextMenuEntry[] = [
+      ...commands,
       {
         kind: "item",
         id: "front",
@@ -2124,7 +2152,7 @@ export function SchematicCanvas({
       return;
     }
     if (tool === "junction") {
-      onAddJunction(snapPoint(point));
+      placeJunction(point);
       return;
     }
     if (tool === "net-label") {
@@ -2179,9 +2207,6 @@ export function SchematicCanvas({
       rightClick.moved = true;
     }
     setPointer(point);
-    if (tool === "duplicate") {
-      setDuplicatePointerActive(true);
-    }
     if (pan) {
       const svg = svgRef.current;
       const rect = svg?.getBoundingClientRect();
@@ -2209,20 +2234,6 @@ export function SchematicCanvas({
         delta = snapNodeMoveDelta(delta, drag.nodeIds);
       }
       setDrag({ ...drag, current: point, delta });
-      return;
-    }
-    if (wireDraft) {
-      const snapped = snapWirePoint(point);
-      const nextDraft: WireDraft = {
-        ...wireDraft,
-        current: snapped.point,
-      };
-      if (snapped.anchor) {
-        nextDraft.endAnchor = snapped.anchor;
-      } else {
-        delete nextDraft.endAnchor;
-      }
-      setWireDraft(nextDraft);
       return;
     }
     if (segmentDrag) {
@@ -2354,8 +2365,16 @@ export function SchematicCanvas({
             activeMarquee.start,
             activeMarquee.current,
             aspectRatio,
+            widthRatio,
           ),
         );
+      } else {
+        // A stationary secondary click cancels an in-progress wire on both
+        // pointerdown- and pointerup-based native context menu platforms.
+        cancelPointer();
+        if (event && canPaste && tool === "select" && !wireDraft && !pastePreview) {
+          setContextMenu({ x: event.clientX, y: event.clientY, selection: [] });
+        }
       }
       viewportMarqueeRef.current = null;
       stopViewportMoveTracking();
@@ -2373,7 +2392,9 @@ export function SchematicCanvas({
         const source = page.nodes.find(
           (node) => node.id === drag.nodeIds[0],
         );
-        if (source) {
+        if (drag.copy) {
+          if (delta.x || delta.y) commitAt(drag.copy, delta);
+        } else if (source) {
           onDuplicateNode(drag.nodeIds[0]!, delta, source.rotation);
         }
       } else if (drag.delta.x !== 0 || drag.delta.y !== 0) {
@@ -2483,8 +2504,11 @@ export function SchematicCanvas({
     }
   }
 
-  function cancelPointer(): void {
+  function cancelPointer(keepPointer = false): void {
     rightClickRef.current = null;
+    if (!keepPointer) setPointer(null);
+    setDuplicateSourceId(null);
+    setDuplicateRotationOffset(0);
     setDrag(null);
     setMarquee(null);
     setViewportMarquee(null);
@@ -2529,7 +2553,11 @@ export function SchematicCanvas({
       const points = resolveWirePoints(page, library, wire);
       if (
         points?.some(
-          (point) => point.x >= minX && point.x <= maxX && point.y >= minY && point.y <= maxY,
+          (point, i) => {
+            const start = points[i - 1] ?? point;
+            return Math.max(start.x, point.x) >= minX && Math.min(start.x, point.x) <= maxX &&
+              Math.max(start.y, point.y) >= minY && Math.min(start.y, point.y) <= maxY;
+          },
         )
       ) {
         add({ kind: "wire", id: wire.id });
@@ -2559,29 +2587,75 @@ export function SchematicCanvas({
     onSelectionChange(next);
   }
 
-  const placementPoint = placementSymbol
-    ? snapNodeOriginToWire(
-        snapPoint(pointer),
-        placementSymbol,
-        placementRotation,
-      )
-    : snapPoint(pointer);
-  const zoomPercent = Math.round((BASE_WIDTH / view.width) * 100);
-  const viewportPixelWidth = viewportSizeRef.current?.width ?? 0;
-  const unitsPerPixel =
-    viewportPixelWidth > 0 ? view.width / viewportPixelWidth : 1;
-  const canvasClassName = `schematic-canvas tool-${tool}${placementSymbol ? " is-placing" : ""}${pan || spacePressed ? " is-panning" : ""}`;
+  const placementPoint = placementSymbol && pointer
+    ? snapNodeOriginToWire(snapPoint(pointer), placementSymbol, placementRotation)
+    : null;
+  const placementReference = useMemo(() => placementSymbol
+    ? suggestedReference(placementSymbol, page.nodes.map(node => node.reference.trim()))
+    : "", [placementSymbol, page.nodes]);
+  const placementNode: ComponentNode | null = placementPoint && placementSymbol ? {
+    id: "placement-preview",
+    symbolId: placementSymbol.id,
+    reference: placementReference,
+    value: "",
+    x: Math.round(placementPoint.x),
+    y: Math.round(placementPoint.y),
+    rotation: placementRotation,
+    mirrored: false,
+  } : null;
+  const placementLayout = placementNode && placementSymbol
+    ? layoutNodeLabels(placementNode, placementSymbol, page, {
+        typography: typography ?? DEFAULT_TYPOGRAPHY,
+      }).reference
+    : undefined;
+  const canvasClassName = `schematic-canvas tool-${tool}${pastePreview ? " is-pasting" : ""}${placementSymbol ? " is-placing" : ""}${pan || spacePressed ? " is-panning" : ""}`;
+
+  const targetPoint = junction?.point ?? wireTarget?.point;
+  const targetKind = junction ? "junction" : pinTarget ? "pin" : wireTarget?.wireId ? "wire" : "open";
+  const targetLabel = pinTarget
+    ? [pinTarget.node.reference, wireTarget?.anchor?.pinId].filter(Boolean).join(" · ")
+    : wireNetwork ? connectivity.netNameByGroup.get(wireNetwork) : null;
+  const labelOnLeft = targetPoint && targetPoint.x + 100 * unitsPerPixel > view.x + view.width;
+  // Skip minor dots at low zoom. The underlying snap grid never changes.
+  const dotStep = GRID_SIZE * 2 ** Math.max(0, Math.ceil(Math.log2(12 * unitsPerPixel / GRID_SIZE)));
+  const controls = (
+    <div className={viewControlsHost ? "canvas-controls is-docked" : "canvas-controls"}
+      role="group" aria-label="Canvas view controls">
+      <IconButton type="button" color="gray" variant="ghost" aria-label="Zoom out"
+        title="Zoom out" onClick={() => zoomAtCanvasCenter(1.2)}>
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10" /></svg>
+      </IconButton>
+      <Button type="button" variant="ghost" className="canvas-zoom-reset" aria-label="Reset zoom to 100%"
+        title="Reset zoom to 100% (Ctrl/⌘ 0)" onClick={resetZoom}>
+        {zoomPercent}%
+      </Button>
+      <IconButton type="button" color="gray" variant="ghost" aria-label="Zoom in"
+        title="Zoom in" onClick={() => zoomAtCanvasCenter(1 / 1.2)}>
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M8 3v10" /></svg>
+      </IconButton>
+      <IconButton type="button" color="gray" variant="ghost" aria-label="Fit"
+        title="Fit to content (F)" onClick={fitPageToContent}>
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4" />
+          <rect x="5" y="6" width="6" height="4" rx=".5" />
+        </svg>
+      </IconButton>
+      <IconButton type="button" variant={gridVisible ? "soft" : "ghost"}
+        color={gridVisible ? "violet" : "gray"} aria-label="Grid" aria-pressed={gridVisible}
+        title="Toggle grid (G)" onClick={() => setGridVisible((visible) => !visible)}>
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M6 2v12m4-12v12M2 6h12M2 10h12" />
+        </svg>
+      </IconButton>
+    </div>
+  );
 
   return (
     <div className="canvas-shell" data-testid="schematic-canvas">
-      <div className="canvas-ruler canvas-ruler-x" aria-hidden="true">
-        <span>{Math.round(view.x)}</span>
-        <span>{Math.round(view.x + view.width / 2)}</span>
-        <span>{Math.round(view.x + view.width)}</span>
-      </div>
       <svg
         ref={svgRef}
         className={canvasClassName}
+        style={{ "--diagram-font": fontStack(typography) } as React.CSSProperties}
         viewBox={`${view.x} ${view.y} ${view.width} ${view.height}`}
         role="application"
         aria-label={`${page.name} drawing canvas`}
@@ -2591,6 +2665,7 @@ export function SchematicCanvas({
             event.preventDefault();
             const rect = svgRef.current?.getBoundingClientRect();
             if (rect) {
+              cancelPointer();
               setContextMenu({
                 x: rect.left + rect.width / 2,
                 y: rect.top + rect.height / 2,
@@ -2599,10 +2674,22 @@ export function SchematicCanvas({
             }
           }
         }}
+        onPointerDownCapture={(event) => {
+          if (!pastePreview || spacePressed || event.button === 1) return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (event.button === 2) onCancelPaste?.();
+          else if (event.button === 0) {
+            const point = clientToSvg(event);
+            setPointer(point);
+            commitAt(pastePreview, placementDelta(point));
+          }
+        }}
         onPointerDown={beginCanvasPointer}
         onPointerMove={movePointer}
         onPointerUp={endPointer}
-        onPointerCancel={cancelPointer}
+        onPointerCancel={() => cancelPointer()}
+        onPointerLeave={() => setPointer(null)}
         onWheel={(event: ReactWheelEvent<SVGSVGElement>) => {
           event.preventDefault();
           setContextMenu(null);
@@ -2610,34 +2697,19 @@ export function SchematicCanvas({
         }}
         onContextMenu={(event) => {
           event.preventDefault();
-          if (viewportMarqueeRef.current) {
+          if (viewportMarqueeRef.current || rightClickRef.current) {
             return;
           }
-          setWireDraft(null);
-          setMarquee(null);
-          setViewportMarquee(null);
-          viewportMarqueeRef.current = null;
-          stopViewportMoveTracking();
-          setShapeDraft(null);
-          setLabelDrag(null);
-          setAnnotationDrag(null);
-          setShapeDrag(null);
-          setShapeResize(null);
-          setNoteTextDrag(null);
+          cancelPointer();
           setInlineEditor(null);
         }}
       >
         <defs>
           {gridVisible ? (
-            <>
-              <pattern id="grid-small" width="20" height="20" patternUnits="userSpaceOnUse">
-                <path d="M 20 0 L 0 0 0 20" fill="none" stroke="#dbe2e3" strokeWidth="0.7" />
-              </pattern>
-              <pattern id="grid-large" width="100" height="100" patternUnits="userSpaceOnUse">
-                <rect width="100" height="100" fill="url(#grid-small)" />
-                <path d="M 100 0 L 0 0 0 100" fill="none" stroke="#c6d0d2" strokeWidth="1" />
-              </pattern>
-            </>
+            <pattern id="canvas-dots" patternUnits="userSpaceOnUse"
+              x={-dotStep / 2} y={-dotStep / 2} width={dotStep} height={dotStep}>
+              <circle cx={dotStep / 2} cy={dotStep / 2} r={0.85 * unitsPerPixel} fill="#77878b" opacity=".43" />
+            </pattern>
           ) : null}
         </defs>
         <rect
@@ -2645,7 +2717,7 @@ export function SchematicCanvas({
           y={view.y}
           width={view.width}
           height={view.height}
-          fill="#f5f3ec"
+          fill="var(--paper, #fbfaf6)"
         />
         {gridVisible ? (
           <rect
@@ -2653,7 +2725,7 @@ export function SchematicCanvas({
             y={view.y}
             width={view.width}
             height={view.height}
-            fill="url(#grid-large)"
+            fill="url(#canvas-dots)"
           />
         ) : null}
 
@@ -2795,20 +2867,19 @@ export function SchematicCanvas({
                         textAnchor={textAlign}
                         dominantBaseline="central"
                         fontSize={textSize}
-                        fontFamily="Arial, sans-serif"
-                        fontWeight={textBold ? 600 : 400}
+                        fontFamily={fontStack(typography)}
+                        fontWeight={textBold ? 700 : 400}
                         fill={textColor}
                       >
                         {shapeLines.map((lineRuns, index) => (
                           <tspan
                             key={`${shape.id}-text-${index}`}
                             x={textX}
-                            dy={index === 0 ? 0 : textLineHeight}
+                            y={textFirstY + index * textLineHeight}
                           >
                             <RichTextTspans
                               runs={lineRuns}
                               baseFontSize={textSize}
-                              boldWeight={600}
                             />
                           </tspan>
                         ))}
@@ -2837,10 +2908,11 @@ export function SchematicCanvas({
                       height={
                         Math.max(
                           36,
-                          editing.value.split(/\r?\n/).length * 20 + 14,
+                          editing.value.split(/\r?\n/).length * textSize * 1.4 + 14,
                         ) + RICH_INLINE_TOOLBAR_HEIGHT
                       }
                       initialRuns={shapeTextRuns(draggedShape)}
+                      fontSize={textSize}
                       multiline
                       ariaLabel="Editable shape label"
                       initialFormat={
@@ -2911,7 +2983,7 @@ export function SchematicCanvas({
                   } else if (tool === "wire") {
                     beginWireAt(clientToSvg(event));
                   } else if (tool === "junction") {
-                    onAddJunction(snapPoint(clientToSvg(event)));
+                    placeJunction(clientToSvg(event));
                   } else if (tool === "net-label") {
                     placeNetLabel(clientToSvg(event), wire.id);
                   } else if (tool === "text") {
@@ -2958,7 +3030,7 @@ export function SchematicCanvas({
                     strokeWidth="7"
                   />
                 ) : null}
-                {selected
+                {selected && tool === "select" && !placementSymbol
                   ? previewPoints.slice(0, -1).map((start, index) => {
                     const end = previewPoints[index + 1]!;
                     return (
@@ -3002,6 +3074,8 @@ export function SchematicCanvas({
             const bounds = nodeSelectionBounds(node, symbol);
             const reference = symbolLabelPosition(node, symbol, "reference");
             const value = symbolLabelPosition(node, symbol, "value");
+            const nameSize = effectiveNameFontSize(node.labelLayout?.reference, typography);
+            const valueSize = effectiveValueFontSize(node.labelLayout?.value, typography);
             const referenceVisible =
               symbol.referenceLabel !== false &&
               nodeLabelVisible(node, "reference");
@@ -3085,13 +3159,11 @@ export function SchematicCanvas({
                 {editingReference ? (
                   <CanvasRichTextInlineEditor
                     x={reference.point.x - 4}
-                    y={reference.point.y - 17}
-                    width={Math.max(220, 110)}
-                    height={RICH_INLINE_TEXT_HEIGHT + RICH_INLINE_TOOLBAR_HEIGHT}
-                    initialRuns={richTextRunsForReference(
-                      node.reference,
-                      node.labelLayout?.reference?.richText,
-                    )}
+                    y={reference.point.y - nameSize - 3}
+                    width={Math.max(220, (node.reference.length + 2) * nameSize * 0.68)}
+                    height={Math.max(RICH_INLINE_TEXT_HEIGHT, nameSize * 1.4 + 10) + RICH_INLINE_TOOLBAR_HEIGHT}
+                    fontSize={nameSize}
+                    initialRuns={componentLabelRuns("reference", node.reference, node.labelLayout?.reference)}
                     multiline={false}
                     ariaLabel="Editable component Name"
                     onCommit={(runs) => {
@@ -3142,9 +3214,14 @@ export function SchematicCanvas({
                 {editingValue ? (
                   <CanvasInlineEditor
                     x={value.point.x - 4}
-                    y={value.point.y - 17}
-                    width={120}
-                    height={24}
+                    y={value.point.y - valueSize - 3}
+                    width={Math.max(120, (node.value.length + 2) * valueSize * 0.68)}
+                    height={Math.max(24, valueSize * 1.4 + 8)}
+                    textStyle={{
+                      fontSize: valueSize,
+                      fontWeight: node.labelLayout?.value?.fontWeight,
+                      fontStyle: node.labelLayout?.value?.fontStyle,
+                    }}
                     value={editingValue.value}
                     multiline={false}
                     onCommit={(text) => {
@@ -3157,8 +3234,8 @@ export function SchematicCanvas({
                 {symbol.pins.map((pin, pinIndex) => {
                   const point = nodePinPosition(node, symbol, pinIndex);
                   const snapping =
-                    wireDraft?.endAnchor?.deviceId === node.id &&
-                    wireDraft.endAnchor.pinId === pin.key;
+                    wireTarget?.anchor?.deviceId === node.id &&
+                    wireTarget.anchor.pinId === pin.key;
                   return (
                     <g
                       key={pin.key}
@@ -3351,7 +3428,7 @@ export function SchematicCanvas({
                         x={textX}
                         textAnchor={textAlign}
                         fill={textColor}
-                        fontFamily="Arial, sans-serif"
+                        fontFamily={fontStack(typography)}
                         onPointerDown={(event) => beginNoteTextPointer(event, shape)}
                         onDoubleClick={(event) => {
                           if (tool !== "select") {
@@ -3410,6 +3487,7 @@ export function SchematicCanvas({
                           ) + RICH_INLINE_TOOLBAR_HEIGHT
                         }
                         initialRuns={shapeTextRuns(draggedShape)}
+                        fontSize={textSize}
                         multiline
                         ariaLabel="Editable note text"
                         initialFormat={
@@ -3470,6 +3548,7 @@ export function SchematicCanvas({
                 x={x}
                 y={y}
                 fontSize={annotation.size}
+                fontFamily={fontStack(typography)}
                 textAnchor={annotation.align ?? "start"}
                 fontWeight={annotation.kind === "net" ? 700 : annotation.bold ? 700 : 400}
                 fontStyle={annotation.italic ? "italic" : undefined}
@@ -3498,7 +3577,7 @@ export function SchematicCanvas({
                       <tspan
                         key={`${annotation.id}-line-${index}`}
                         x={x}
-                        dy={index === 0 ? 0 : lineHeight}
+                        y={y + index * lineHeight}
                       >
                         <RichTextTspans
                           runs={lineRuns}
@@ -3593,7 +3672,7 @@ export function SchematicCanvas({
                 );
                 const height =
                   annotation.kind === "net"
-                    ? 28
+                    ? Math.max(28, annotation.size * 1.4 + 8)
                     : Math.max(84, lines.length * annotation.size * 1.4 + 24);
                 const align = annotation.align ?? "start";
                 const editorX =
@@ -3610,6 +3689,7 @@ export function SchematicCanvas({
                       width={Math.max(220, width)}
                       height={height + RICH_INLINE_TOOLBAR_HEIGHT}
                       initialRuns={annotationTextRuns(annotation)}
+                      fontSize={annotation.size}
                       multiline
                       ariaLabel="Editable text annotation"
                       onCommit={(runs) => {
@@ -3634,6 +3714,11 @@ export function SchematicCanvas({
                     y={annotation.y - annotation.size - 6}
                     width={width}
                     height={height}
+                    textStyle={{
+                      fontSize: annotation.size,
+                      fontWeight: 700,
+                      fontStyle: annotation.italic ? "italic" : "normal",
+                    }}
                     value={inlineEditor.value}
                     multiline={false}
                     onCommit={(text) => {
@@ -3652,66 +3737,64 @@ export function SchematicCanvas({
             : null}
         </g>
 
-        {wireDraft ? (
+        {diagnostic && !wireDraft ? (
+          <g className="diagnostic-pin" pointerEvents="none"
+            transform={`translate(${diagnostic.point.x} ${diagnostic.point.y}) scale(${unitsPerPixel})`}
+            role="img" aria-label={`${diagnostic.node.reference} pin ${diagnosticPin?.pinId}`}>
+            <circle r="10" />
+            <circle r="3" />
+          </g>
+        ) : null}
+        {wireDraft && tool === "wire" ? (
           <g className="wire-draft" pointerEvents="none">
-            <path
-              d={pathData(
-                routeWireGeometry(
-                  page,
-                  library,
-                  wireDraft.start,
-                  wireDraft.current,
-                  wireDraft.startAnchor,
-                  wireDraft.endAnchor,
-                ),
-              )}
-              fill="none"
-            />
-            <circle cx={wireDraft.start.x} cy={wireDraft.start.y} r="5" />
-            <circle cx={wireDraft.current.x} cy={wireDraft.current.y} r="5" />
-            <text x={wireDraft.current.x + 9} y={wireDraft.current.y - 9}>
-              {wireDraft.endAnchor ? "connect" : "wire"}
-            </text>
+            {wireTarget ? (
+              <path
+                d={pathData(routeWireGeometry(
+                  page, library, wireDraft.point, wireTarget.point,
+                  wireDraft.anchor, wireTarget.anchor,
+                ))}
+                fill="none"
+              />
+            ) : null}
+            <circle cx={wireDraft.point.x} cy={wireDraft.point.y} r={4 * unitsPerPixel} />
+          </g>
+        ) : null}
+        {targetPoint && (targetKind !== "open" || wireDraft) ? (
+          <g className="connection-target" data-kind={targetKind} pointerEvents="none"
+            role="img" aria-label={targetLabel ? `${targetKind} ${targetLabel}` : targetKind}
+            transform={`translate(${targetPoint.x} ${targetPoint.y}) scale(${unitsPerPixel})`}>
+            {targetKind === "pin" ? (
+              <rect x="-6" y="-6" width="12" height="12" rx="2" />
+            ) : (
+              <circle r="5" />
+            )}
+            {targetLabel ? (
+              <text x={labelOnLeft ? -12 : 12}
+                y={targetPoint.y - view.y < 24 * unitsPerPixel ? 20 : -10}
+                textAnchor={labelOnLeft ? "end" : "start"}>{targetLabel}</text>
+            ) : null}
           </g>
         ) : null}
 
-        {placementSymbol ? (
+        {placementSymbol && placementNode ? (
           <g className="placement-ghost" pointerEvents="none">
-            <g transform={symbolTransform(
-              {
-                id: "placement-preview",
-                symbolId: placementSymbol.id,
-                reference: "",
-                value: "",
-                x: placementPoint.x,
-                y: placementPoint.y,
-                rotation: placementRotation,
-                mirrored: false,
-              },
-              placementSymbol,
-            )}>
+            <g transform={symbolTransform(placementNode, placementSymbol)}>
               <g dangerouslySetInnerHTML={{ __html: placementSymbol.svgBody }} />
             </g>
             {placementSymbol.pins.map((pin, pinIndex) => {
-              const point = nodePinPosition(
-                {
-                  id: "placement-preview",
-                  symbolId: placementSymbol.id,
-                  reference: "",
-                  value: "",
-                  x: placementPoint.x,
-                  y: placementPoint.y,
-                  rotation: placementRotation,
-                  mirrored: false,
-                },
-                placementSymbol,
-                pinIndex,
-              );
+              const point = nodePinPosition(placementNode, placementSymbol, pinIndex);
               return <circle key={pin.key} cx={point.x} cy={point.y} r="4" />;
             })}
-            <text x={placementPoint.x} y={placementPoint.y - 34} textAnchor="middle">
-              {placementSymbol.label}
-            </text>
+            {placementLayout?.position && !placementLayout.hidden ? (
+              <ComponentTextLabel
+                kind="reference"
+                text={placementReference}
+                point={placementLayout.position}
+                anchor={placementLayout.anchor ?? "start"}
+                layout={defaultReferenceLayout(placementLayout, placementReference)}
+                typography={typography}
+              />
+            ) : null}
           </g>
         ) : null}
 
@@ -3759,6 +3842,11 @@ export function SchematicCanvas({
           />
         ) : null}
 
+        {previewImage && pasteOffset &&
+          <image className="circuit-preview" href={previewImage.href}
+            x={previewImage.x + pasteOffset.x} y={previewImage.y + pasteOffset.y}
+            width={previewImage.width} height={previewImage.height}
+            pointerEvents="none" opacity={blocked ? 0.4 : 0.72} />}
         {viewportMarquee ? (
           <rect
             className="viewport-marquee"
@@ -3770,35 +3858,11 @@ export function SchematicCanvas({
           />
         ) : null}
       </svg>
-      <div className="canvas-controls" aria-label="Canvas view controls">
-        <Button type="button" onClick={() => zoomAtCanvasCenter(1.2)}>
-          Zoom in
-        </Button>
-        <Button
-          type="button"
-          aria-label="Reset zoom to 100%"
-          onClick={() => setView({ x: 0, y: 0, width: BASE_WIDTH, height: BASE_HEIGHT })}
-        >
-          {zoomPercent}%
-        </Button>
-        <Button type="button" onClick={() => zoomAtCanvasCenter(1 / 1.2)}>
-          Zoom out
-        </Button>
-        <Button type="button" onClick={fitPageToContent}>
-          Fit
-        </Button>
-        <Button variant={gridVisible ? "solid" : "soft"}
-          type="button"
-          aria-pressed={gridVisible}
-          title="Toggle grid (G)"
-          onClick={() => setGridVisible((visible) => !visible)}
-        >
-          Grid
-        </Button>
-      </div>
-      <div className="canvas-axis-label">
-        {gridVisible ? `Grid ${GRID_SIZE}` : "Grid off"} · Wheel zoom · F fit · G grid · Space drag
-      </div>
+      {fragment && <div className={`canvas-context paste-status${blocked ? " is-blocked" : ""}`} role="status">
+        {blocked ? "Move away from existing connections" :
+          pastePreview ? "Click to place · Esc to cancel" : "Release to duplicate"}
+      </div>}
+      {viewControlsHost ? createPortal(controls, viewControlsHost) : controls}
       {contextMenu ? (
         <ContextMenu
           x={contextMenu.x}

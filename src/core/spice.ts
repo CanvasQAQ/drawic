@@ -9,7 +9,7 @@ import {
   type SymbolDefinition,
 } from "./model";
 
-const simpleElements: Record<string, string> = {
+const simpleElements = new Map(Object.entries({
   resistor: "R",
   "variable-resistor": "R",
   capacitor: "C",
@@ -17,6 +17,7 @@ const simpleElements: Record<string, string> = {
   inductor: "L",
   "variable-inductor": "L",
   "voltage-source": "V",
+  "ac-voltage-source": "V",
   "pulse-voltage-source": "V",
   "current-source": "I",
   diode: "D",
@@ -25,7 +26,15 @@ const simpleElements: Record<string, string> = {
   pmos: "M",
   npn: "Q",
   pnp: "Q",
-};
+}));
+
+function deviceFamily(symbol: SymbolDefinition): string {
+  return symbol.templateId ?? symbol.variantOf ?? symbol.id;
+}
+
+function isGround(symbol: SymbolDefinition): boolean {
+  return symbol.spice?.supported !== false && deviceFamily(symbol) === "ground" && symbol.pins.length === 1;
+}
 
 export interface SpiceExportResult {
   text: string;
@@ -37,16 +46,22 @@ function cleanToken(value: string, fallback: string): string {
   return clean || fallback;
 }
 
+// Explicit source clauses already carry their own meaning. Only unqualified
+// values inherit the symbol's default, including clones of the AC symbol.
+function sourceValue(value: string, family: string): string {
+  const expression = value.replace(/^dc\s+(?=ac\b|sin\s*\()/i, "");
+  if (/(?:^|\s)(?:(?:ac|dc)\b|[a-z]+\s*\()/i.test(expression)) return expression;
+  return `${family === "ac-voltage-source" ? "AC" : "DC"} ${expression}`;
+}
+
 function uniqueNetNames(
-  page: DrawingPage,
-  library: readonly SymbolDefinition[],
+  connectivity: ReturnType<typeof buildConnectivity>,
 ): Map<string, string> {
-  const connectivity = buildConnectivity(page, library);
   const names = new Map<string, string>();
   let counter = 1;
   const groundNetworks = new Set<string>();
   for (const pin of connectivity.pinTerminals) {
-    if (pin.symbol.id === "ground") {
+    if (isGround(pin.symbol)) {
       const network = connectivity.networkIdByPin.get(pin.key);
       if (network) {
         groundNetworks.add(network);
@@ -74,20 +89,47 @@ function uniqueNetNames(
   return names;
 }
 
-function pinNet(
+function terminalKeys(prefix: string, symbol: SymbolDefinition): string[] {
+  switch (prefix) {
+    case "R":
+    case "C":
+    case "L":
+      return symbol.pins.some(pin => pin.key.toUpperCase() === "P1") ? ["P1", "P2"] : ["1", "2"];
+    case "V":
+    case "I":
+      return ["+", "-"];
+    case "D":
+      return ["A", "K"];
+    case "M":
+      return symbol.pins.length === 3 ? ["D", "G", "S"] : ["D", "G", "S", "B"];
+    case "Q":
+      return ["C", "B", "E"];
+    default:
+      return [];
+  }
+}
+
+function elementNets(
   node: ComponentNode,
   symbol: SymbolDefinition,
-  pinKey: string,
+  prefix: string,
   connectivity: ReturnType<typeof buildConnectivity>,
   names: Map<string, string>,
-): string {
-  const index = symbol.pins.findIndex((pin) => pin.key === pinKey);
-  if (index < 0) {
-    return "0";
+): string[] | undefined {
+  // Edited clones may no longer match the template. Never substitute ground for a missing terminal.
+  const keys = terminalKeys(prefix, symbol);
+  if (symbol.pins.length !== keys.length) return undefined;
+  const nets: string[] = [];
+  for (const key of keys) {
+    const index = symbol.pins.findIndex(pin => pin.key.toUpperCase() === key);
+    if (index < 0) return undefined;
+    const networkId = connectivity.networkIdByPin.get(`pin:${node.id}:${index}`);
+    const name = networkId && names.get(networkId);
+    if (!name) return undefined;
+    nets.push(name);
   }
-  const key = `pin:${node.id}:${index}`;
-  const networkId = connectivity.networkIdByPin.get(key);
-  return networkId ? (names.get(networkId) ?? "0") : "0";
+  if (prefix === "M" && nets.length === 3) nets.push(nets[2]!);
+  return nets;
 }
 
 export function exportSpice(
@@ -95,7 +137,7 @@ export function exportSpice(
   library: readonly SymbolDefinition[],
 ): SpiceExportResult {
   const connectivity = buildConnectivity(page, library);
-  const nets = uniqueNetNames(page, library);
+  const nets = uniqueNetNames(connectivity);
   const symbols = new Map(library.map((symbol) => [symbol.id, symbol]));
   const unsupportedDevices: string[] = [];
   const lines = [
@@ -110,71 +152,20 @@ export function exportSpice(
       unsupportedDevices.push(`${node.reference || node.id}: missing symbol ${node.symbolId}`);
       continue;
     }
-    if (node.symbolId === "ground") {
-      continue;
-    }
-    const deviceKind = symbol.variantOf ?? node.symbolId;
-    const prefix = simpleElements[deviceKind];
-    if (!prefix) {
+    if (isGround(symbol)) continue;
+    const family = deviceFamily(symbol);
+    const prefix = symbol.spice?.supported === false ? undefined : simpleElements.get(family);
+    const terminals = prefix && elementNets(node, symbol, prefix, connectivity, nets);
+    if (!prefix || !terminals) {
       unsupportedDevices.push(`${node.reference || node.id}: ${symbol.label}`);
       continue;
     }
     const ref = cleanToken(node.reference, `${prefix}?`);
-    const value = node.value.trim() || "1";
-    const net = (pin: string): string => pinNet(node, symbol, pin, connectivity, nets);
-
-    switch (deviceKind) {
-      case "resistor":
-      case "variable-resistor":
-        lines.push(`R${ref.replace(/^R/i, "")} ${net("1")} ${net("2")} ${value}`);
-        break;
-      case "capacitor":
-      case "variable-capacitor":
-        lines.push(`C${ref.replace(/^C/i, "")} ${net("1")} ${net("2")} ${value}`);
-        break;
-      case "inductor":
-      case "variable-inductor":
-        lines.push(`L${ref.replace(/^L/i, "")} ${net("1")} ${net("2")} ${value}`);
-        break;
-      case "voltage-source":
-      case "pulse-voltage-source": {
-        const normalized = value.replace(/^dc\s+/i, "");
-        lines.push(`V${ref.replace(/^V/i, "")} ${net("+")} ${net("-")} DC ${normalized}`);
-        break;
-      }
-      case "current-source": {
-        const normalized = value.replace(/^dc\s+/i, "");
-        lines.push(`I${ref.replace(/^I/i, "")} ${net("+")} ${net("-")} DC ${normalized}`);
-        break;
-      }
-      case "diode":
-      case "zener-diode":
-        lines.push(`D${ref.replace(/^D/i, "")} ${net("A")} ${net("K")} ${value}`);
-        break;
-      case "nmos":
-      case "pmos": {
-        const model = value || (deviceKind === "nmos" ? "NMOS" : "PMOS");
-        const hasBulkPin = symbol.pins.some(
-          (pin) => pin.role.toLowerCase() === "bulk" || pin.key.toUpperCase() === "B",
-        );
-        lines.push(
-          `M${ref.replace(/^M/i, "")} ${net("D")} ${net("G")} ${net("S")} ${hasBulkPin ? net("B") : net("S")} ${model}`,
-        );
-        break;
-      }
-      case "npn":
-      case "pnp": {
-        const pins = symbol.pins.map((pin) => pin.key);
-        const collector = pins.find((key) => /^c$/i.test(key)) ?? pins[0] ?? "C";
-        const base = pins.find((key) => /^b$/i.test(key)) ?? pins[1] ?? "B";
-        const emitter = pins.find((key) => /^e$/i.test(key)) ?? pins[2] ?? "E";
-        const model = value || (deviceKind === "npn" ? "NPN" : "PNP");
-        lines.push(
-          `Q${ref.replace(/^Q/i, "")} ${net(collector)} ${net(base)} ${net(emitter)} ${model}`,
-        );
-        break;
-      }
-    }
+    const reference = ref[0]?.toUpperCase() === prefix ? prefix + ref.slice(1) : prefix + ref;
+    const fallback = prefix === "Q" || prefix === "M" ? family.toUpperCase() : "1";
+    const value = node.value.trim() || fallback;
+    const source = prefix === "I" || prefix === "V";
+    lines.push([reference, ...terminals, source ? sourceValue(value, family) : value].join(" "));
   }
 
   if (unsupportedDevices.length > 0) {
@@ -215,15 +206,15 @@ function classifyElement(tokens: string[], warnings: string[]): ImportedElement 
   if (prefix === "L" && tokens.length >= 4) {
     return { reference, symbolId: "inductor", nets: tokens.slice(1, 3), value: tokens[3]! };
   }
-  if (prefix === "V" && tokens.length >= 3) {
-    const tail = tokens.slice(3);
-    const normalized = tail[0]?.toUpperCase() === "DC" ? tail.slice(1).join(" ") : tail.join(" ");
-    return { reference, symbolId: "voltage-source", nets: tokens.slice(1, 3), value: normalized || "5" };
-  }
-  if (prefix === "I" && tokens.length >= 3) {
-    const tail = tokens.slice(3);
-    const normalized = tail[0]?.toUpperCase() === "DC" ? tail.slice(1).join(" ") : tail.join(" ");
-    return { reference, symbolId: "current-source", nets: tokens.slice(1, 3), value: normalized || "1m" };
+  if ((prefix === "V" || prefix === "I") && tokens.length >= 3) {
+    const expression = tokens.slice(3).join(" ");
+    // Keep the old, compact display of a simple DC value. Composite source
+    // specifications stay intact and retain the general-purpose symbol.
+    const dc = /^dc(?:\s+(\S+))?$/i.exec(expression);
+    const value = (dc ? dc[1] : expression) || (prefix === "V" ? "5" : "1m");
+    const ac = /^(?:ac(?:\s+[^\s()]+){0,2}|sin\s*\([^()]*\))$/i.test(value);
+    const symbolId = prefix === "I" ? "current-source" : ac ? "ac-voltage-source" : "voltage-source";
+    return { reference, symbolId, nets: tokens.slice(1, 3), value };
   }
   if (prefix === "D" && tokens.length >= 3) {
     return { reference, symbolId: "diode", nets: tokens.slice(1, 3), value: tokens[3] ?? "D" };
@@ -301,6 +292,10 @@ export function importSpice(
   const rows = Math.max(1, Math.ceil(Math.sqrt(elements.length)));
   elements.forEach((element, index) => {
     let symbolId = element.symbolId;
+    if (symbolId === "ac-voltage-source" && options?.library &&
+        !options.library.some(candidate => candidate.id === symbolId)) {
+      symbolId = "voltage-source";
+    }
     let symbol =
       options?.library?.find((candidate) => candidate.id === symbolId) ??
       syntheticSymbolForImport(symbolId);
@@ -345,6 +340,7 @@ export function importSpice(
       const annotation: Annotation = {
         id: idFactory("label"),
         kind: "net",
+        pinAnchor: { deviceId: node.id, pinId: symbol.pins[pinIndex]!.key },
         text: netName,
         x: point.x,
         y: point.y,
@@ -363,6 +359,7 @@ function syntheticSymbolForImport(symbolId: string): SymbolDefinition {
     capacitor: ["1", "2"],
     inductor: ["1", "2"],
     "voltage-source": ["+", "-"],
+    "ac-voltage-source": ["+", "-"],
     "current-source": ["+", "-"],
     diode: ["A", "K"],
     nmos: ["D", "G", "S", "B"],

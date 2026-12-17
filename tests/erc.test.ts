@@ -65,7 +65,10 @@ describe("electrical rule checks", () => {
       ],
     );
     const diagnostics = runElectricalRules(page, testLibrary);
-    expect(diagnostics.filter((item) => item.code === "dangling-pin")).toHaveLength(2);
+    expect(diagnostics.filter((item) => item.code === "dangling-pin")).toMatchObject([
+      { itemId: "a", pinId: "1" },
+      { itemId: "a", pinId: "2" },
+    ]);
     expect(diagnostics).toContainEqual(expect.objectContaining({ code: "invalid-wire", itemId: "bad" }));
   });
 

@@ -123,13 +123,13 @@ describe("page-scoped net editing", () => {
     expect(result.selection).toHaveLength(3);
     const page = pageById(result.document, "page_duplicate_selection");
     const nodeCopy = page.nodes.find((node) => node.id !== "r1")!;
-    expect(nodeCopy).toMatchObject({ reference: "R2", x: 114, y: 114 });
+    expect(nodeCopy).toMatchObject({ reference: "R2", x: 150, y: 100 });
     const shapeCopy = page.shapes.find((shape) => shape.id !== "shape_1")!;
-    expect([shapeCopy.x, shapeCopy.y]).toEqual([14, 14]);
+    expect([shapeCopy.x, shapeCopy.y]).toEqual([50, 0]);
     const textCopy = page.annotations.find(
       (annotation) => annotation.id !== "text_1",
     )!;
-    expect(textCopy).toMatchObject({ kind: "text", text: "Note", x: 34, y: 34 });
+    expect(textCopy).toMatchObject({ kind: "text", text: "Note", x: 70, y: 20 });
 
     const order = page.zOrder ?? [];
     expect(order.indexOf(nodeCopy.id)).toBe(order.indexOf("r1") + 1);

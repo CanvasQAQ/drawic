@@ -3,6 +3,7 @@
 @import "./workspace.css" layer(workspace);
 @import "./components/deviceCatalog.css" layer(workspace);
 @import "@radix-ui/themes/styles.css" layer(radix);
+@import "./typography.css";
 
 /* Structural geometry only. Standard control paint and interaction states come from Radix. */
 .app-shell {
@@ -37,56 +38,277 @@
 }
 .window-control-close:hover { background: var(--red-4); color: var(--red-12); }
 
-/* Size the command slots as a group so labels and button state cannot resize them. */
-.toolbar-groups {
-  --tool-width: calc(64px * var(--scaling));
-  --tool-height: calc(44px * var(--scaling));
+.export-preview {
+  display: block;
+  width: 100%;
+  height: min(44vh, 350px);
+  object-fit: contain;
+  background: white;
+  border: 1px solid var(--ui-line);
+  border-radius: var(--ui-radius);
 }
-.tool-button {
-  flex: none;
-  flex-direction: column;
-  width: var(--tool-width);
-  min-width: 0;
-  height: var(--tool-height);
-  gap: 2px;
-  padding: 0 var(--space-1);
-}
-.tool-button svg { flex: none; }
-.tool-button span { line-height: 1.2; white-space: nowrap; }
-
-@media (max-width: 1080px) {
-  .toolbar-groups { --tool-width: var(--tool-height); }
-  .tool-button span { display: none; }
-}
-
-.library-panel > .search-field,
-.library-panel > .category-field { margin-block-end: var(--space-3); }
-.library-panel > .category-field { grid-template-columns: 6.5em minmax(0, 1fr); }
-.library-panel > .library-count { padding-top: 0; }
-
-.page-bar { --page-control-height: var(--space-6); }
-.page-tabs { align-items: center; gap: var(--space-1); }
-.page-bar-heading { align-items: center; }
-.page-tab, .page-add {
-  height: var(--page-control-height);
-  min-height: 0;
-  margin: 0;
-}
-.page-add { flex: none; width: var(--page-control-height); }
-.symbol-tile { display: grid; grid-template-rows: 48px auto auto; height: auto; min-width: 0; gap: 2px; padding: 6px; }
-.symbol-tile, .export-grid button { white-space: normal; }
-.export-grid button { height: auto; flex-direction: column; align-items: flex-start; text-align: left; padding: var(--space-3); }
+.export-formats { margin-top: 16px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.export-dialog > header h2 { overflow-wrap: anywhere; }
 .export-dialog { max-width: min(700px, 100%); }
 .modal-actions { margin-top: var(--space-4); flex-wrap: wrap; }
 .filter-select { max-width: 100%; min-width: 0; }
 .context-menu-swatches { display: flex; flex-wrap: wrap; gap: var(--space-1); }
 .context-menu-swatches [role="menuitem"] { padding: var(--space-1); }
 .menu-color-chip { width: 1.1em; height: 1.1em; border-radius: 50%; border: 1px solid var(--gray-8); }
-.page-tab .page-index, .device-library-tabs button span, .symbol-tile[aria-pressed="true"] .symbol-label,
-.symbol-tile[aria-pressed="true"] .symbol-meta { color: inherit; background: transparent; }
+.device-library-tabs button span { color: inherit; background: transparent; }
 .search-field { height: auto; padding: 0; border: 0; background: transparent; }
 .search-field:focus-within { outline: 0; }
 .search-field .rt-TextFieldRoot { flex: 1; min-width: 0; }
-.library-count { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-2); }
-.library-manage { margin: 0; }
 .filter-select { text-transform: none; }
+
+/* Ghost and filled actions occupy the same box, including when toggled. */
+:where(.properties-panel, .recovery-banner, .modal-actions, .export-formats) .rt-Button,
+:where(.properties-panel, .library-panel) :is(.rt-TextFieldRoot, .rt-SelectTrigger),
+.tool-button, .agent-trigger {
+  box-sizing: border-box;
+  height: var(--ui-control-height);
+  border-radius: var(--ui-radius);
+}
+.recovery-banner button, .properties-panel .text-button { margin: 0; padding: 0 10px; }
+.properties-panel .danger-button { margin: 12px 16px; }
+.properties-panel :is(.button-row, .net-color-controls) .rt-variant-soft:where(:not(:hover, :active, :disabled)) {
+  background-color: var(--gray-a2);
+  color: var(--gray-12);
+}
+.property-input-with-action .rt-TextFieldRoot { flex: 1; min-width: 0; padding-right: 34px; }
+.property-input-with-action .label-visibility-toggle {
+  right: 2px;
+  width: var(--ui-compact-height);
+  height: var(--ui-compact-height);
+  border-radius: var(--ui-compact-radius);
+  margin: 0;
+  padding: 0;
+}
+
+.rich-text-toolbar .rt-Button, .number-stepper .rt-Button {
+  box-sizing: border-box;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border-radius: var(--ui-compact-radius);
+  line-height: 1;
+}
+.rich-text-toolbar .rt-Button {
+  width: var(--ui-compact-height);
+  height: var(--ui-compact-height);
+  font-size: 14px;
+}
+.rich-text-toolbar [data-format="bold"] { font-weight: 700; }
+.rich-text-toolbar [data-format="italic"] { font: italic 600 15px/1 Georgia, serif; }
+
+/* Retain left-to-right tab order and draw a single field around all three parts. */
+.number-stepper .rt-Button {
+  width: 100%;
+  height: 100%;
+  font-size: 16px;
+}
+.number-stepper .number-stepper-input {
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+  outline: none;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.number-stepper input {
+  min-width: 0;
+  padding-inline: 2px;
+  text-indent: 0;
+}
+.number-stepper:has(input:focus) {
+  outline: 2px solid var(--focus-8);
+  outline-offset: -1px;
+}
+
+/* Leave the gaps between groups available for dragging the native window. */
+.app-toolbar, .tool-group, .library-heading, .status-bar, .page-bar, .page-tabs, .canvas-context {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.app-toolbar { flex: 1; min-width: min-content; justify-content: space-between; padding-inline: 4px 12px; gap: 12px; }
+.window-titlebar-actions { margin-inline-start: auto; }
+.window-unsaved { display: block; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--ui-accent); }
+.tool-button, .agent-trigger, .library-panel button, .properties-panel .panel-heading button,
+.canvas-context button, .status-bar button, .erc-panel button { box-sizing: border-box; }
+.tool-group { gap: 3px; flex: none; -webkit-app-region: no-drag; }
+.tool-button {
+  flex: none;
+  min-width: var(--ui-control-height);
+  margin: 0;
+  gap: 6px;
+  padding: 0 8px;
+  font-size: 13px;
+}
+.tool-button svg, .library-heading svg, .canvas-context svg { flex: none; width: 16px; height: 16px; }
+.tool-button:not(.file-menu) svg + svg, .file-menu svg { width: 10px; }
+.toolbar-separator { flex: none; width: 1px; height: 17px; margin: 0 6px; background: var(--ui-line); }
+.export-button { margin-inline-start: 6px; padding-inline: 10px; box-shadow: inset 0 0 0 1px var(--gray-6); }
+.window-theme-button, .window-control { color: var(--ui-muted); }
+.agent-trigger { margin: 0; padding: 0 5px; min-width: var(--ui-control-height); }
+.agent-trigger:not(.agent-enabled) .agent-state, .agent-trigger:not(.agent-enabled) .agent-status-dot { display: none; }
+
+@media (max-width: 1210px) {
+  .tool-group { gap: 1px; }
+  .tool-button { padding-inline: 6px; }
+  .toolbar-separator { margin-inline: 4px; }
+  .app-toolbar { padding: 0 5px; gap: 6px; }
+}
+@media (max-width: 1100px) {
+  .window-titlebar-drag { flex-basis: 148px; gap: 5px; padding-inline: 8px; }
+  .tool-button span { display: none; }
+  .agent-trigger .agent-state { display: none; }
+}
+@media (max-width: 970px) {
+  .tool-button { min-width: 29px; }
+  .agent-trigger { gap: 2px; }
+  .window-titlebar-drag { flex-basis: 109px; }
+  .window-control, .window-theme-button { width: 32px; }
+  .app-toolbar { padding: 0; }
+}
+
+.library-panel[hidden] { display: none; }
+.library-heading, .properties-panel .panel-heading {
+  align-items: center;
+  justify-content: flex-start;
+  padding: 10px 10px 8px 16px;
+  gap: 3px;
+  border: none;
+}
+.library-heading h2, .properties-panel .panel-heading h2 {
+  margin: 0 auto 0 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.library-heading button, .properties-panel .panel-heading button, .canvas-context button {
+  flex: none;
+  height: var(--ui-compact-height);
+  min-width: var(--ui-compact-height);
+  border-radius: var(--ui-compact-radius);
+  margin: 0;
+}
+.library-heading button, .properties-panel .panel-heading button, .canvas-context .rt-IconButton {
+  padding: 0;
+  width: var(--ui-compact-height);
+}
+.library-heading button, .properties-panel .panel-heading button { color: var(--ui-muted); }
+.device-search { margin: 0 12px 10px; font-size: 13px; }
+.device-filters { display: grid; gap: 8px; margin: 0 12px 10px; }
+.device-filters .filter-select { width: 100%; font-size: 13px; }
+.device-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 8px 10px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ui-line) transparent;
+}
+.device-list h3 { margin: 16px 8px 6px; font-weight: 500; font-size: 12px; color: var(--ui-muted); }
+.device-list h3:first-child { margin-top: 5px; }
+.symbol-tile {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  justify-content: flex-start;
+  margin: 0;
+  gap: 12px;
+  padding: 0 8px;
+  border-radius: var(--ui-radius);
+  color: var(--ui-text);
+  font-size: 13px;
+  font-weight: 400;
+}
+.symbol-tile.is-candidate { background: var(--gray-4); }
+.symbol-tile[aria-pressed="true"] { color: var(--ui-accent); font-weight: 500; }
+.symbol-preview { width: 30px; height: 27px; flex: none; color: inherit; }
+.symbol-label, .page-tab span, .tool-state, .canvas-context strong, .net-pins, .object-kind {
+  min-width: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.library-manage {
+  flex: none;
+  justify-content: flex-start;
+  margin: 0;
+  height: 39px;
+  padding-inline: 17px;
+  border-top: 1px solid var(--ui-line);
+  border-radius: 0;
+  font-size: 12px;
+  color: var(--ui-muted);
+}
+
+.canvas-context {
+  position: absolute;
+  z-index: 4;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 24px);
+  gap: 9px;
+  padding: 7px 8px 7px 13px;
+  border-radius: 10px;
+  border: 1px solid var(--ui-line);
+  background: var(--ui-panel);
+  box-shadow: 0 2px 4px rgb(0 0 0 / 4%), 0 5px 16px rgb(0 0 0 / 8%);
+  font-size: 13px;
+}
+.canvas-context .property-field { display: flex; align-items: center; margin: 0; gap: 8px; }
+.canvas-context .property-field label, .net-pins, .object-kind { color: var(--ui-muted); font-size: 12px; }
+.canvas-context .property-field .rt-TextFieldRoot { box-sizing: border-box; width: 100px; height: var(--ui-compact-height); border-radius: var(--ui-compact-radius); font-size: 13px; }
+.canvas-context strong { font-weight: 600; }
+.canvas-context .object-kind { border-right: 1px solid var(--ui-line); padding-right: 10px; }
+.net-pins { max-width: 240px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.canvas-context.paste-status { pointer-events: none; padding: 8px 14px; }
+.paste-status.is-blocked { color: var(--ui-warning); }
+.schematic-canvas.is-pasting:not(.is-panning), .schematic-canvas.is-pasting:not(.is-panning) * { cursor: crosshair; }
+.canvas-context .pin-warning, .erc-trigger[aria-expanded] svg:first-child { color: var(--ui-warning); }
+.erc-trigger.is-clear[aria-expanded] svg:first-child { color: var(--ui-success); }
+.erc-panel { background: var(--ui-panel); border-radius: 10px; box-shadow: var(--ui-shadow); }
+.erc-panel li button { width: 100%; margin: 0; justify-content: flex-start; padding: 8px 10px; height: auto; text-align: left; white-space: normal; }
+
+.status-bar {
+  flex: none;
+  height: 38px;
+  padding: 0 10px;
+  gap: 5px;
+  border-top: 1px solid var(--ui-line);
+  background: var(--ui-panel);
+  color: var(--ui-muted);
+  font-size: 12px;
+}
+.status-bar button { flex: none; margin: 0; height: var(--ui-compact-height); border-radius: var(--ui-compact-radius); padding-inline: 7px; gap: 6px; font-size: 12px; }
+.status-bar button svg { width: 15px; height: 15px; }
+.page-bar { max-width: 50%; gap: 4px; }
+.page-tabs { gap: 3px; overflow-x: auto; scrollbar-width: thin; }
+.page-tab { max-width: 180px; touch-action: none; }
+.page-tab.is-active { font-weight: 600; color: var(--ui-text); }
+.page-bar .page-add { width: var(--ui-compact-height); font-size: 18px; }
+.tool-state { flex: 1; text-align: right; text-transform: capitalize; padding-inline: 8px; }
+
+/* The catalog and the local list share a header and control sizes. */
+.device-library-header { grid-template-columns: auto 1fr auto; gap: 24px; }
+.device-library-header h2 { font-size: 17px; }
+.device-library-tabs { gap: 3px; }
+.device-library-screen :is(.rt-Button, .rt-IconButton, .rt-TextFieldRoot, .rt-SelectTrigger) {
+  box-sizing: border-box;
+  height: var(--ui-control-height);
+  border-radius: var(--ui-radius);
+}
+.device-library-screen .rt-variant-ghost { margin: 0; padding: 0 10px; }
+.device-library-header .icon-button { padding: 0; width: var(--ui-control-height); }
+.device-library-tabs button span { font-size: 12px; margin-left: 0; }
+.custom-filter .rt-TextFieldRoot { width: clamp(220px, 28vw, 370px); }
+.custom-buttons .rt-Button { gap: 6px; }
+.custom-buttons svg { height: 15px; width: 15px; }
+.device-library-controls .category-field { display: flex; align-items: center; gap: 8px; }

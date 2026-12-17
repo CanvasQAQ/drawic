@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from "react";
 import type { RichTextRun } from "../../core/model";
+import { NOTE_HEADING_EXTRA_SIZE } from "../../core/noteText";
 import {
   RichTextEditor,
   type RichTextEditorHandle,
@@ -10,6 +11,7 @@ interface CanvasRichTextInlineEditorProps {
   y: number;
   width: number;
   height: number;
+  fontSize: number;
   initialRuns: readonly RichTextRun[];
   multiline: boolean;
   ariaLabel: string;
@@ -30,6 +32,7 @@ export function CanvasRichTextInlineEditor({
   y,
   width,
   height,
+  fontSize,
   initialRuns,
   multiline,
   ariaLabel,
@@ -80,7 +83,13 @@ export function CanvasRichTextInlineEditor({
       className="canvas-inline-editor-object canvas-rich-inline-editor-object"
       onPointerDown={(event) => event.stopPropagation()}
     >
-      <div className="canvas-inline-editor canvas-rich-inline-editor">
+      <div
+        className="canvas-inline-editor canvas-rich-inline-editor"
+        style={{
+          fontSize,
+          "--diagram-note-heading-extra": `${NOTE_HEADING_EXTRA_SIZE}px`,
+        } as React.CSSProperties}
+      >
         <RichTextEditor
           ref={editorRef}
           initialRuns={initialRuns}

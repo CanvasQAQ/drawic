@@ -2,6 +2,13 @@ import React from "react";
 import type { SVGProps } from "react";
 
 export type IconName =
+  | "devices"
+  | "properties"
+  | "collapse"
+  | "filter"
+  | "warning"
+  | "log"
+  | "page"
   | "new"
   | "open"
   | "save"
@@ -49,6 +56,22 @@ export function Icon({
     ...props,
   };
   switch (name) {
+    case "devices":
+      return <svg {...common}><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z" /></svg>;
+    case "properties":
+    case "collapse":
+      return <svg {...common}><rect x="3" y="4" width="18" height="16" rx="2" />
+        <path d={name === "properties" ? "M15 4v16" : "M9 4v16"} /></svg>;
+    case "filter":
+      return <svg {...common}><path d="M3 7h4m4 0h10M3 17h10m4 0h4" />
+        <circle cx="9" cy="7" r="2" /><circle cx="15" cy="17" r="2" /></svg>;
+    case "warning":
+      return <svg {...common}><path d="m12 3 10 17H2zM12 9v4m0 3v.5" /></svg>;
+    case "log":
+      return <svg {...common}><rect x="2" y="4" width="20" height="16" rx="3" />
+        <path d="m6 9 3 3-3 3m6 0h5" /></svg>;
+    case "page":
+      return <svg {...common}><path d="M5 3h10l4 4v14H5zM14 3v5h5" /></svg>;
     case "new":
       return (
         <svg {...common}>

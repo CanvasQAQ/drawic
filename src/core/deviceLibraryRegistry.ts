@@ -1,12 +1,15 @@
 import {
   DEVICE_LIBRARY_FORMAT,
+  loadDeviceLibrary,
   type DeviceLibraryFile,
   type DeviceLibraryRecord,
   type DeviceSymbol,
   type LoadedDeviceLibrary,
 } from "./library";
-import type { DrawicDocument } from "./model";
+import type { ConnectionAnchor, DrawicDocument } from "./model";
 import { sha256Hex } from "./hash";
+import { reflowDefaultNodeLabels } from "./labels";
+import { moveAttachedAnnotations } from "./wireMotion";
 
 export const EMBEDDED_DEVICE_LIBRARY_ID = "drawic-embedded";
 export const USER_DEVICE_LIBRARY_ID = "drawic-user";
@@ -18,7 +21,9 @@ export type DeviceImportPolicy = "keep-local" | "replace" | "copy";
 export interface DeviceImportResult {
   library: DeviceLibraryFile;
   conflicts: DeviceLibraryConflict[];
+  /** Includes replacements. */
   added: number;
+  replaced: number;
   skipped: number;
 }
 
@@ -115,6 +120,18 @@ export function buildDeviceLibraryFile(options: {
   };
 }
 
+// Edited records can have a different property order after a round trip through disk.
+function comparableRecord(device: DeviceLibraryRecord): string {
+  return JSON.stringify(device, (_key, value: unknown) => {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)));
+  });
+}
+
+export function sameDeviceRecord(left: DeviceLibraryRecord, right: DeviceLibraryRecord): boolean {
+  return left === right || comparableRecord(left) === comparableRecord(right);
+}
+
 export function embedReferencedDevices(
   document: DrawicDocument,
   options: {
@@ -154,18 +171,25 @@ export function embedReferencedDevices(
       .map(device => [device.id, new Set(device.pins.map(pin => pin.key))]));
     for (const page of document.pages) {
       const nodes = new Map(page.nodes.map(node => [node.id, node]));
+      const checkAnchor = (anchor: ConnectionAnchor, attachmentId: string) => {
+        const node = nodes.get(anchor.deviceId);
+        if (!node) return;
+        const keys = replacementKeys.get(node.symbolId);
+        if (keys && !keys.has(anchor.pinId)) {
+          incompatiblePins.push({
+            page: page.name, device: node.reference || node.id, pin: anchor.pinId, wire: attachmentId,
+          });
+        }
+      };
       for (const net of page.nets) {
         for (const wire of net.wires) {
           for (const endpoint of [wire.start, wire.end]) {
-            if (endpoint.kind !== "pin") continue;
-            const node = nodes.get(endpoint.deviceId);
-            if (!node) continue;
-            const keys = replacementKeys.get(node.symbolId);
-            if (keys && !keys.has(endpoint.pinId)) {
-              incompatiblePins.push({ page: page.name, device: node.reference || node.id, pin: endpoint.pinId, wire: wire.id });
-            }
+            if (endpoint.kind === "pin") checkAnchor(endpoint, wire.id);
           }
         }
+      }
+      for (const annotation of page.annotations) {
+        if (annotation.pinAnchor) checkAnchor(annotation.pinAnchor, annotation.id);
       }
     }
     if (incompatiblePins.length) return { document, missing, incompatiblePins };
@@ -176,19 +200,35 @@ export function embedReferencedDevices(
   if (devices.length === 0) {
     return { document: withoutEmbedded, missing, incompatiblePins };
   }
-  return {
-    document: {
-      ...document,
-      embeddedLibrary: buildDeviceLibraryFile({
-        id: EMBEDDED_DEVICE_LIBRARY_ID,
-        title: "Embedded devices",
-        collection: "embedded",
-        devices,
-      }),
-    },
-    missing,
-    incompatiblePins,
-  };
+  const embeddedLibrary = buildDeviceLibraryFile({
+    id: EMBEDDED_DEVICE_LIBRARY_ID,
+    title: "Embedded devices",
+    collection: "embedded",
+    devices,
+  });
+  let pages = document.pages;
+  if (options.refreshExisting && document.embeddedLibrary) {
+    const changed = new Set(devices.filter(device => {
+      const old = existingById.get(device.id);
+      return old && !sameDeviceRecord(old, device);
+    }).map(device => device.id));
+    if (changed.size) {
+      const oldLibrary = mergeDeviceSymbols({
+        builtIn: options.builtIn, embedded: loadDeviceLibrary(document.embeddedLibrary),
+        ...(options.userLibrary ? { user: loadDeviceLibrary(options.userLibrary) } : {}),
+      });
+      const library = mergeDeviceSymbols({
+        builtIn: options.builtIn, embedded: loadDeviceLibrary(embeddedLibrary),
+      });
+      pages = pages.map(page => {
+        const affected = new Set(page.nodes.filter(node => changed.has(node.symbolId)).map(node => node.id));
+        if (!affected.size) return page;
+        const annotations = moveAttachedAnnotations(page, page, library, affected, oldLibrary);
+        return reflowDefaultNodeLabels({ ...page, annotations }, library, document.typography, affected);
+      });
+    }
+  }
+  return { document: { ...document, embeddedLibrary, pages }, missing, incompatiblePins };
 }
 
 export function deviceLibraryConflicts(
@@ -209,7 +249,7 @@ export function deviceLibraryConflicts(
     }
     conflicts.push({
       id: device.id,
-      identical: JSON.stringify(current) === JSON.stringify(device),
+      identical: sameDeviceRecord(current, device),
     });
   }
   return conflicts;
@@ -251,6 +291,7 @@ export function copyDeviceRecord(
   return {
     ...(JSON.parse(JSON.stringify(device)) as DeviceLibraryRecord),
     id,
+    templateId: device.templateId ?? device.variantOf ?? device.id,
     title,
   };
 }
@@ -262,25 +303,28 @@ export function mergeImportedDeviceLibrary(
 ): DeviceImportResult {
   const base = existing ?? emptyUserDeviceLibrary();
   const devices = new Map(base.devices.map((device) => [device.id, device]));
-  const usedIds = new Set(devices.keys());
+  // A generated copy id must never consume the id of a later incoming record.
+  const usedIds = new Set([...devices.keys(), ...incoming.devices.map(device => device.id)]);
   const conflicts = deviceLibraryConflicts(existing, incoming);
-  const conflictingIds = new Set(conflicts.map((conflict) => conflict.id));
+  const byId = new Map(conflicts.map(conflict => [conflict.id, conflict]));
   let added = 0;
+  let replaced = 0;
   let skipped = 0;
   for (const device of incoming.devices) {
-    if (!conflictingIds.has(device.id)) {
+    const conflict = byId.get(device.id);
+    if (!conflict) {
       devices.set(device.id, device);
-      usedIds.add(device.id);
       added += 1;
       continue;
     }
-    if (policy === "keep-local") {
+    if (conflict.identical || policy === "keep-local") {
       skipped += 1;
       continue;
     }
     if (policy === "replace") {
       devices.set(device.id, device);
       added += 1;
+      replaced += 1;
       continue;
     }
     const id = uniqueDeviceId(device.id, usedIds);
@@ -289,7 +333,7 @@ export function mergeImportedDeviceLibrary(
     added += 1;
   }
   return {
-    library: buildDeviceLibraryFile({
+    library: added === 0 ? base : buildDeviceLibraryFile({
       id: base.id,
       title: base.title,
       collection: base.source.collection,
@@ -297,6 +341,7 @@ export function mergeImportedDeviceLibrary(
     }),
     conflicts,
     added,
+    replaced,
     skipped,
   };
 }

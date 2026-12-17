@@ -16,27 +16,59 @@
 .device-maintenance { padding: 4px 20px; color: var(--ui-muted); }
 .device-maintenance summary { cursor: pointer; }
 
-.custom-workspace { flex: 1; min-height: 0; display: flex; flex-direction: column; color: var(--ui-text); background: var(--ui-shell); }
-.custom-heading, .custom-filter, .custom-save { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; padding: 12px 24px; background: var(--ui-panel); }
-.custom-heading, .custom-filter, .custom-record { border-bottom: 1px solid var(--ui-line); }
-.custom-heading h3, .custom-empty h3 { margin: 4px 0; font-size: 20px; }
-.custom-heading .custom-buttons, .custom-filter > button, .custom-save .custom-buttons { margin-left: auto; }
-.custom-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+/* Library management uses a single row of actions above the results. */
+.custom-workspace {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--ui-panel);
+}
+.custom-heading, .custom-save, .custom-filter, .custom-buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.custom-heading, .custom-save {
+  justify-content: space-between;
+  padding: 12px 22px;
+}
+.custom-heading { border-bottom: 1px solid var(--ui-line); }
+.custom-save { border-top: 1px solid var(--ui-line); }
+.custom-save [role=status], .custom-filter span, .custom-record small {
+  color: var(--ui-muted);
+  font-size: 12px;
+}
+.custom-records { flex: 1; min-height: 0; overflow: auto; }
+.custom-record {
+  display: grid;
+  grid-template-columns: 20px 54px minmax(0, 1fr) auto;
+  gap: 14px;
+  align-items: center;
+  padding: 12px 22px;
+  border-bottom: 1px solid var(--ui-line);
+}
+.custom-record.is-current { background: var(--ui-raised); box-shadow: inset 3px 0 var(--ui-accent); }
+.custom-record:hover { background: var(--ui-raised); }
+.custom-record > svg { width: 54px; height: 40px; }
+.custom-record strong, .custom-record small { display: block; overflow-wrap: anywhere; }
+.custom-record strong { margin-bottom: 3px; font-weight: 550; font-size: 14px; }
+.custom-record small { text-transform: capitalize; }
+.custom-empty, .library-unavailable {
+  margin: 12vh auto 0;
+  max-width: 440px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.custom-empty h3 { font-size: 17px; margin: 0; }
+.custom-empty p { color: var(--ui-muted); }
+.library-unavailable > div { justify-content: center; }
 .editor-pin-index button {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   min-height: 36px; padding: 6px 12px; border: 1px solid var(--ui-line);
   border-radius: 5px; background: var(--ui-panel); color: var(--ui-text);
 }
 .editor-pin-index button[aria-pressed="true"] { background: var(--ui-selected); border-color: var(--ui-accent); }
-.custom-workspace svg:not([viewBox]), .custom-workspace button svg { width: 16px; height: 16px; }
-.custom-workspace small, .custom-workspace code, .custom-filter > span { color: var(--ui-muted); font-size: 12px; }
-.custom-filter label { display: grid; gap: 4px; }
-.custom-records { flex: 1; min-height: 0; overflow: auto; padding: 0 24px; }
-.custom-record { display: grid; grid-template-columns: 20px 64px minmax(0,1fr) auto; align-items: center; gap: 12px; padding: 12px 0; }
-.custom-record > svg { width: 64px; height: 44px; }
-.custom-record strong, .custom-record small, .custom-record code, .custom-save small { display: block; margin: 3px 0; overflow-wrap: anywhere; }
-.custom-empty { padding: 32px 8px; }
-.custom-save { border-top: 1px solid var(--ui-line); }
 .editor-pin-index h3 { margin: 4px 0 8px; }
 .editor-pin-index > div { display: flex; flex-wrap: wrap; gap: 6px; }
 .editor-pin-index button span { font-size: 11px; color: var(--ui-muted); }
@@ -44,9 +76,4 @@
 .device-draft-button:hover:not(:disabled) { background: var(--ui-primary-hover); }
 .device-draft-button svg { width: 16px; height: 16px; }
 .device-editor .device-editor-toolbar .device-editor-tool.is-active { color: var(--ui-text); background: var(--ui-selected); border-color: var(--ui-accent); }
-@media(max-width: 1050px) {
-  .custom-record { grid-template-columns: 20px 48px minmax(0,1fr); }
-  .custom-record .custom-buttons { grid-column: 3; }
-}
-
 .catalog-actions { display: flex; flex-wrap: wrap; gap: 8px; }

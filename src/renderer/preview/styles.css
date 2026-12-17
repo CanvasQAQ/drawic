@@ -1,17 +1,11 @@
+body { display: flex; flex-direction: column; }
+#root { min-height: 0; flex: 1; }
 .preview-mode-notice {
-  position: fixed;
-  z-index: 10000;
-  left: 50%;
-  bottom: 42px;
-  transform: translateX(-50%);
-  max-width: calc(100vw - 32px);
-  padding: 8px 14px;
-  border: 1px solid var(--ui-accent);
-  border-radius: 8px;
+  flex: none;
+  padding: 4px 10px;
+  border-top: 1px solid var(--ui-line);
   background: var(--ui-raised);
-  color: var(--ui-text);
-  box-shadow: var(--ui-shadow);
-  font: 13px/1.4 system-ui, sans-serif;
+  color: var(--ui-muted);
+  font: 12px/1.4 system-ui, sans-serif;
   text-align: center;
-  pointer-events: none;
 }

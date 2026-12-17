@@ -3,6 +3,8 @@ import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import {
   DEVICE_LIBRARY_FORMAT,
+  defaultDeviceValue,
+  suggestedReference,
   deviceLibraryToMxLibrary,
   loadDeviceLibrary,
   parseDeviceLibrary,
@@ -10,13 +12,16 @@ import {
   serializeDeviceLibraryFile,
   type DeviceLibraryRecord,
 } from "../src/core/library";
-import { buildDeviceLibraryFile } from "../src/core/deviceLibraryRegistry";
+import { buildDeviceLibraryFile, copyDeviceRecord } from "../src/core/deviceLibraryRegistry";
 import {
   NAME_BASE_FONT_SIZE,
   layoutNodeLabels,
 } from "../src/core/labels";
 import { symbolLabelPosition } from "../src/core/geometry";
+import { catalogFilter } from "../src/core/deviceCatalog";
+import { buildSchematicSvg } from "../src/core/export/svg";
 import { createEmptyPage } from "../src/core/model";
+import { exportSpice } from "../src/core/spice";
 
 async function readBuiltInLibrary() {
   const text = await readFile(
@@ -30,16 +35,115 @@ async function readBuiltInLibrary() {
 }
 
 describe("single-file device library", () => {
+  it("retains label layout and SPICE terminal order when cloning and editing built-ins", async () => {
+    const originals = await readBuiltInLibrary();
+    const originalLibrary = loadDeviceLibrary(originals);
+    const copies = originals.devices.map(device => {
+      const first = copyDeviceRecord(device, "first", "First clone");
+      delete first.variantOf;
+      delete first.variantId;
+      const next = copyDeviceRecord(first, `custom-${device.id}`, "Second clone");
+      next.pins.reverse();
+      return next;
+    });
+    const serialized = serializeDeviceLibraryFile(buildDeviceLibraryFile({
+      id: "user", title: "User", collection: "user", devices: copies,
+    }));
+    const library = loadDeviceLibrary(parseDeviceLibrary(JSON.parse(serialized)));
+    for (const device of originals.devices) {
+      const original = originalLibrary.byId.get(device.id)!;
+      const clone = library.byId.get(`custom-${device.id}`)!;
+      const page = createEmptyPage("Cloned");
+      const node = {
+        id: "node", x: 40, y: 40, symbolId: clone.id, mirrored: false, rotation: 0 as const,
+        reference: `${device.spice.prefix}1`, value: device.id === "ac-voltage-source" ? "AC 1" : "TEST",
+      };
+      page.nodes.push(node);
+      expect(layoutNodeLabels(node, clone, page), device.id)
+        .toEqual(layoutNodeLabels(node, original, page));
+      if (!device.spice.supported || device.id === "center-tap-inductor") {
+        expect(exportSpice(page, [clone]).unsupportedDevices, device.id).toHaveLength(1);
+        continue;
+      }
+      original.pins.forEach((pin, index) => page.annotations.push({
+        id: `label-${index}`, kind: "net", text: `PIN${index}`, x: 0, y: 0, size: 14,
+        pinAnchor: { deviceId: node.id, pinId: pin.key },
+      }));
+      const result = exportSpice(page, [clone]);
+      expect(result.unsupportedDevices, device.id).toEqual([]);
+      const output = result.text.split("\n").filter(line => line && !line.startsWith("*"));
+      if (device.id === "ground") {
+        expect(output).toEqual([".end"]);
+        continue;
+      }
+      const terminals = original.pins.map((_, i) => `PIN${i}`);
+      if (device.spice.prefix === "M" && terminals.length === 3) terminals.push("PIN2");
+      if (["I", "V"].includes(device.spice.prefix) && device.id !== "ac-voltage-source") terminals.push("DC");
+      expect(output, device.id).toEqual([[node.reference, ...terminals, node.value].join(" "), ".end"]);
+    }
+  });
+
+  it("exports a cloned ground and skips a clone whose terminals no longer match", async () => {
+    const originals = await readBuiltInLibrary();
+    const devices = ["resistor", "ground"].map(id => copyDeviceRecord(
+      originals.devices.find(device => device.id === id)!, `custom-${id}`, id,
+    ));
+    const library = loadDeviceLibrary(buildDeviceLibraryFile({
+      id: "user", title: "User", collection: "user", devices,
+    }));
+    const page = createEmptyPage("Ground");
+    const node = {
+      id: "r", x: 0, y: 0, symbolId: "custom-resistor", mirrored: false, rotation: 0 as const,
+      reference: "R1", value: "2k",
+    };
+    page.nodes.push(node, { ...node, id: "g", x: 60, reference: "GND1", symbolId: "custom-ground" });
+    for (const [deviceId, pinId, text] of [["r", "1", "IN"], ["r", "2", "REF"], ["g", "0", "REF"]] as const) {
+      page.annotations.push({
+        id: `${deviceId}-${pinId}`, kind: "net", text, x: 0, y: 0, size: 14, pinAnchor: { deviceId, pinId },
+      });
+    }
+    expect(exportSpice(page, library.symbols).text).toContain("R1 IN 0 2k");
+    const resistor = library.byId.get("custom-resistor")!;
+    const malformed = { ...resistor, pins: [resistor.pins[0]!] };
+    const result = exportSpice(page, [...library.symbols, malformed]);
+    expect(result.unsupportedDevices).toEqual(["R1: resistor"]);
+    expect(result.text).not.toContain("R1 IN 0 2k");
+  });
+
   it("contains every approved primary device and alternate appearance", async () => {
     const library = await readBuiltInLibrary();
     expect(library.format).toBe(DEVICE_LIBRARY_FORMAT);
     expect(library.id).toBe("drawic-built-in");
-    expect(library.source.entryCount).toBe(109);
-    expect(library.devices).toHaveLength(120);
-    expect(new Set(library.devices.map((device) => device.id)).size).toBe(120);
+    expect(library.source.entryCount).toBe(110);
+    expect(library.devices).toHaveLength(121);
+    expect(new Set(library.devices.map((device) => device.id)).size).toBe(121);
     expect(library.devices.every((device) => device.artwork.body.includes("<"))).toBe(
       true,
     );
+  });
+
+  it("places a searchable AC source with a themeable sine, V numbering and two grid terminals", async () => {
+    const library = loadDeviceLibrary(await readBuiltInLibrary());
+    const ac = library.byId.get("ac-voltage-source")!;
+    expect(ac.palette).toBe(true);
+    for (const query of ["AC source", "vsin", "sine", "交流源", "正弦"]) {
+      expect(catalogFilter(query, "source", "built-in")(ac, "built-in"), query).toBe(true);
+    }
+    expect(ac.pins.map(pin => [pin.key, pin.x, pin.y, pin.direction])).toEqual([
+      ["+", 0, -20, "north"], ["-", 0, 20, "south"],
+    ]);
+    expect(ac.svgBody).toContain('stroke="currentColor"');
+    expect(ac.svgBody).toContain("<circle");
+    const wave = ac.svgBody.match(/<path d="([^"]+)"/)?.[1];
+    expect(wave).toMatch(/^M -[\d.]+ 0 C .* 0 0 C .* [\d.]+ 0$/);
+    expect(defaultDeviceValue(ac.id, ac)).toBe("AC 1");
+    expect(defaultDeviceValue(ac.id)).toBe("AC 1");
+    const reference = suggestedReference(ac, ["V1", "V2"]);
+    expect(reference).toBe("V3");
+    const drawing = createEmptyPage("AC");
+    drawing.nodes.push({ id: "source", symbolId: ac.id, x: 100, y: 100, rotation: 0,
+      mirrored: false, reference, value: "AC 1" });
+    expect(buildSchematicSvg(drawing, library.symbols)).toContain(`d="${wave}"`);
   });
 
   it("stores exact normalized pin positions and decorative label anchors", async () => {
@@ -229,7 +333,7 @@ describe("single-file device library", () => {
   it("converts the single-file library to a draw.io mxlibrary interchange", async () => {
     const library = await readBuiltInLibrary();
     const mxLibrary = deviceLibraryToMxLibrary(library);
-    expect(parseMxLibraryTitles(mxLibrary)).toHaveLength(120);
+    expect(parseMxLibraryTitles(mxLibrary)).toHaveLength(121);
     expect(mxLibrary).toContain('"title": "Resistor"');
     expect(mxLibrary).toContain("data:image/svg+xml;base64,");
   });

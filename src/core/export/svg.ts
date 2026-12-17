@@ -22,6 +22,7 @@ import {
   DEFAULT_SHAPE_TEXT_SIZE,
   type DocumentTypography,
   type DrawingPage,
+  type NodeLabelKind,
   type RichTextRun,
   type SymbolDefinition,
 } from "../model";
@@ -40,20 +41,8 @@ import {
   splitRichTextRunsByLine,
 } from "../textRuns";
 import { resolvePaintOrder } from "../zOrder";
-import {
-  DEFAULT_TYPOGRAPHY,
-  SUBSCRIPT_BASELINE_DROP,
-  SUBSCRIPT_HORIZONTAL_GAP,
-  SUBSCRIPT_SCALE,
-  effectiveNameFontSize,
-  effectiveValueFontSize,
-  fontStack,
-  parseReferenceAppearance,
-} from "../labels";
-import {
-  richTextRunMetrics,
-  richTextRunsForReference,
-} from "../richText";
+import { componentLabelStyle, DEFAULT_TYPOGRAPHY, fontStack } from "../labels";
+import { componentLabelRuns, richTextSpans } from "../richText";
 
 export interface SvgExportOptions {
   includeBackground?: boolean;
@@ -76,18 +65,13 @@ function numberOf(value: number): string {
 function richTextTspansMarkup(
   runs: readonly RichTextRun[],
   baseFontSize: number,
-  boldWeight = 700,
 ): string {
-  let baselineOffset = 0;
-  return runs
-    .map((run, index) => {
-      const metrics = richTextRunMetrics(run, baseFontSize);
-      const dy = metrics.dy - baselineOffset;
-      baselineOffset = metrics.dy;
-      const dx = metrics.dx ? ` dx="${numberOf(metrics.dx)}"` : "";
-      const dyAttribute = dy ? ` dy="${numberOf(dy)}"` : "";
-      const color = run.color ? ` fill="${xmlEscape(run.color)}"` : "";
-      return `<tspan data-rich-role="${run.script === "normal" ? (index === 0 ? "base" : "plain") : run.script}" font-weight="${run.bold ? boldWeight : 400}" font-style="${run.italic ? "italic" : "normal"}" font-size="${numberOf(metrics.fontSize)}"${dx}${dyAttribute}${color}>${xmlEscape(run.text)}</tspan>`;
+  return richTextSpans(runs, baseFontSize)
+    .map((span) => {
+      const dx = span.dx ? ` dx="${numberOf(span.dx)}"` : "";
+      const dy = span.dy ? ` dy="${numberOf(span.dy)}"` : "";
+      const color = span.color ? ` fill="${xmlEscape(span.color)}"` : "";
+      return `<tspan data-rich-role="${span.role}" font-weight="${span.fontWeight}" font-style="${span.fontStyle}" font-size="${numberOf(span.fontSize)}"${dx}${dy}${color}>${xmlEscape(span.text)}</tspan>`;
     })
     .join("");
 }
@@ -111,86 +95,24 @@ function rotatePointAround(
   }
 }
 
-function referenceLabelMarkup(
+function componentLabelMarkup(
+  kind: NodeLabelKind,
   node: DrawingPage["nodes"][number],
   symbol: SymbolDefinition,
   typography: DocumentTypography,
 ): string {
   if (
-    symbol.referenceLabel === false ||
-    !node.reference.trim() ||
-    !nodeLabelVisible(node, "reference")
+    (kind === "reference" && symbol.referenceLabel === false) ||
+    !node[kind].trim() ||
+    !nodeLabelVisible(node, kind)
   ) {
     return "";
   }
-  const label = symbolLabelPosition(node, symbol, "reference");
-  const layout = node.labelLayout?.reference;
-  const fontSize = effectiveNameFontSize(layout, typography);
-  const custom =
-    layout?.fontStyle !== undefined ||
-    layout?.fontWeight !== undefined ||
-    layout?.script !== undefined;
-  const segments = custom
-    ? [{ text: node.reference, role: "plain" as const }]
-    : parseReferenceAppearance(node.reference);
-  const customShift =
-    layout?.script === "superscript"
-      ? -SUBSCRIPT_BASELINE_DROP * fontSize
-      : layout?.script === "subscript"
-        ? SUBSCRIPT_BASELINE_DROP * fontSize
-        : 0;
-  const richRuns = layout?.richText
-    ? richTextRunsForReference(node.reference, layout.richText)
-    : null;
-  let baselineOffset = 0;
-  const tspans = richRuns
-    ? richRuns
-        .map((run, index) => {
-          const metrics = richTextRunMetrics(run, fontSize);
-          const dy = metrics.dy - baselineOffset;
-          baselineOffset = metrics.dy;
-          const role =
-            run.script === "normal"
-              ? index === 0
-                ? "base"
-                : "plain"
-              : run.script;
-          return `<tspan data-rich-role="${role}" font-weight="${run.bold ? 700 : 400}" font-style="${run.italic ? "italic" : "normal"}" font-size="${numberOf(metrics.fontSize)}"${metrics.dx ? ` dx="${numberOf(metrics.dx)}"` : ""}${dy ? ` dy="${numberOf(dy)}"` : ""}${run.color ? ` fill="${xmlEscape(run.color)}"` : ""}>${xmlEscape(run.text)}</tspan>`;
-        })
-        .join("")
-    : segments
-    .map((segment) => {
-      const subscript = segment.role === "subscript";
-      const weight =
-        layout?.fontWeight ??
-        (subscript || segment.role === "base" ? 700 : 400);
-      const style =
-        layout?.fontStyle ??
-        (subscript ? "normal" : segment.role === "base" ? "italic" : "normal");
-      const size = subscript ? fontSize * SUBSCRIPT_SCALE : fontSize;
-      const dx = subscript ? fontSize * SUBSCRIPT_HORIZONTAL_GAP : 0;
-      const dy = subscript
-        ? fontSize * SUBSCRIPT_BASELINE_DROP
-        : custom
-          ? customShift
-          : 0;
-      return `<tspan data-rich-role="${segment.role}" font-weight="${weight}" font-style="${style}" font-size="${numberOf(size)}"${dx ? ` dx="${numberOf(dx)}"` : ""}${dy ? ` dy="${numberOf(dy)}"` : ""}>${xmlEscape(segment.text)}</tspan>`;
-    })
-    .join("");
-  return `    <text class="component-reference" data-label-kind="reference" data-label-placement="${layout?.placement ?? "legacy"}" x="${numberOf(label.point.x)}" y="${numberOf(label.point.y)}" text-anchor="${label.anchor}" fill="${xmlEscape(layout?.color ?? "#15323d")}" font-family="${xmlEscape(fontStack(typography))}" font-size="${numberOf(fontSize)}" style="font-synthesis:style weight">${tspans}</text>`;
-}
-
-function valueLabelMarkup(
-  node: DrawingPage["nodes"][number],
-  symbol: SymbolDefinition,
-  typography: DocumentTypography,
-): string {
-  if (!node.value.trim() || !nodeLabelVisible(node, "value")) {
-    return "";
-  }
-  const label = symbolLabelPosition(node, symbol, "value");
-  const layout = node.labelLayout?.value;
-  return `    <text class="component-value" data-label-kind="value" data-label-placement="${layout?.placement ?? "legacy"}" x="${numberOf(label.point.x)}" y="${numberOf(label.point.y)}" text-anchor="${label.anchor}" fill="${xmlEscape(layout?.color ?? "#425866")}" font-family="${xmlEscape(fontStack(typography))}" font-size="${numberOf(effectiveValueFontSize(layout, typography))}">${xmlEscape(node.value)}</text>`;
+  const label = symbolLabelPosition(node, symbol, kind);
+  const layout = node.labelLayout?.[kind];
+  const { fontSize, fontFamily, color } = componentLabelStyle(kind, layout, typography);
+  const tspans = richTextTspansMarkup(componentLabelRuns(kind, node[kind], layout), fontSize);
+  return `    <text class="component-${kind}" data-label-kind="${kind}" data-label-placement="${layout?.placement ?? "legacy"}" x="${numberOf(label.point.x)}" y="${numberOf(label.point.y)}" text-anchor="${label.anchor}" fill="${xmlEscape(color)}" font-family="${xmlEscape(fontFamily)}" font-size="${numberOf(fontSize)}" style="font-synthesis:style weight">${tspans}</text>`;
 }
 
 export function buildSchematicSvg(
@@ -198,8 +120,17 @@ export function buildSchematicSvg(
   library: readonly SymbolDefinition[],
   options: SvgExportOptions = {},
 ): string {
+  return buildSchematicImage(page, library, options).svg;
+}
+
+export function buildSchematicImage(
+  page: DrawingPage,
+  library: readonly SymbolDefinition[],
+  options: SvgExportOptions = {},
+) {
   const symbols = new Map(library.map((symbol) => [symbol.id, symbol]));
   const typography = options.typography ?? DEFAULT_TYPOGRAPHY;
+  const fontFamily = xmlEscape(fontStack(typography));
   const connectivity = buildConnectivity(page, library);
   const hopPositions = wireHops(connectivity);
   const overlapRanges = wireOverlaps(connectivity);
@@ -284,11 +215,11 @@ export function buildSchematicSvg(
         [
           node.id,
           [
-            `    <g class="component" data-symbol="${xmlEscape(symbol.id)}" transform="${symbolTransform(node, symbol)}">`,
+            `    <g class="component" data-symbol="${xmlEscape(symbol.id)}" font-family="${fontFamily}" transform="${symbolTransform(node, symbol)}">`,
             `      ${symbol.svgBody.trim()}`,
             `    </g>`,
-            referenceLabelMarkup(node, symbol, typography),
-            valueLabelMarkup(node, symbol, typography),
+            componentLabelMarkup("reference", node, symbol, typography),
+            componentLabelMarkup("value", node, symbol, typography),
           ]
             .filter(Boolean)
             .join("\n"),
@@ -307,9 +238,6 @@ export function buildSchematicSvg(
         : annotation.color ?? DEFAULT_ANNOTATION_TEXT_COLOR;
       const weight = isNet || annotation.bold ? 700 : 400;
       const italic = annotation.italic ? ' font-style="italic"' : "";
-      const fontFamily = isNet
-        ? "ui-monospace, SFMono-Regular, Consolas, monospace"
-        : "Arial, sans-serif";
       const align = annotation.align ?? "start";
       const rotation = annotation.rotation ?? 0;
       const transform =
@@ -326,7 +254,7 @@ export function buildSchematicSvg(
       const spans = lines
         .map(
           (lineRuns, index) =>
-            `<tspan x="${numberOf(annotation.x)}"${index === 0 ? "" : ` dy="${numberOf(lineHeight)}"`}>${richTextTspansMarkup(lineRuns, annotation.size)}</tspan>`,
+            `<tspan x="${numberOf(annotation.x)}" y="${numberOf(annotation.y + index * lineHeight)}">${richTextTspansMarkup(lineRuns, annotation.size)}</tspan>`,
         )
         .join("");
       return [
@@ -411,7 +339,7 @@ export function buildSchematicSvg(
           .join("");
         const text =
           layout.length > 0
-            ? `<text class="note-text" x="${numberOf(noteTextX)}" text-anchor="${textAlign}" fill="${xmlEscape(textColor)}" font-family="Arial, sans-serif">${spans}</text>`
+            ? `<text class="note-text" x="${numberOf(noteTextX)}" text-anchor="${textAlign}" fill="${xmlEscape(textColor)}" font-family="${fontFamily}">${spans}</text>`
             : "";
         const body = `<rect x="${numberOf(shape.x)}" y="${numberOf(shape.y)}" width="${numberOf(shape.width)}" height="${numberOf(shape.height)}" rx="${numberOf(Math.min(10, shape.width / 2, shape.height / 2))}" fill="${xmlEscape(fill)}" fill-opacity="${numberOf(fillOpacity)}" stroke="${xmlEscape(stroke)}" stroke-width="${numberOf(strokeWidth)}"${opacity === 1 ? "" : ` opacity="${numberOf(opacity)}"`}/>`;
         return {
@@ -435,12 +363,12 @@ export function buildSchematicSvg(
       const spans = lines
         .map(
           (lineRuns, index) =>
-            `<tspan x="${numberOf(textX)}"${index === 0 ? "" : ` dy="${numberOf(lineHeight)}"`}>${richTextTspansMarkup(lineRuns, textSize, 600)}</tspan>`,
+            `<tspan x="${numberOf(textX)}" y="${numberOf(firstY + index * lineHeight)}">${richTextTspansMarkup(lineRuns, textSize)}</tspan>`,
         )
         .join("");
       const text =
         lines.length > 0
-          ? `<text x="${numberOf(textX)}" y="${numberOf(firstY)}" text-anchor="${textAlign}" dominant-baseline="central" fill="${xmlEscape(textColor)}" font-family="Arial, sans-serif" font-size="${numberOf(textSize)}" font-weight="${textBold ? 600 : 400}">${spans}</text>`
+          ? `<text x="${numberOf(textX)}" y="${numberOf(firstY)}" text-anchor="${textAlign}" dominant-baseline="central" fill="${xmlEscape(textColor)}" font-family="${fontFamily}" font-size="${numberOf(textSize)}" font-weight="${textBold ? 700 : 400}">${spans}</text>`
           : "";
       return {
         id: shape.id,
@@ -464,7 +392,7 @@ export function buildSchematicSvg(
     ? ""
     : `  <rect x="${numberOf(minX)}" y="${numberOf(minY)}" width="${numberOf(width)}" height="${numberOf(height)}" fill="#ffffff"/>\n`;
 
-  return [
+  const svg = [
     '<?xml version="1.0" encoding="UTF-8"?>',
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${numberOf(minX)} ${numberOf(minY)} ${numberOf(width)} ${numberOf(height)}" width="${numberOf(width)}" height="${numberOf(height)}" role="img" aria-label="${xmlEscape(page.name)}">`,
     `  <title>${xmlEscape(page.name)} — Drawic schematic</title>`,
@@ -480,4 +408,5 @@ export function buildSchematicSvg(
   ]
     .filter((line) => line !== "")
     .join("\n");
+  return { svg, x: minX, y: minY, width, height };
 }

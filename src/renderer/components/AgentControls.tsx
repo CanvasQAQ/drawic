@@ -2,7 +2,7 @@ import { Button, TextArea } from "../ui";
 import React, { useRef, useState } from "react";
 import { ExportDialog } from "./Dialogs";
 
-const instructions = "Connect your local MCP client to Drawic using the connection configuration below. Read the active drawing and its version before editing. Apply changes through the Drawic tools so they remain undoable.";
+const instructions = "Connect your local MCP client to Drawic using the connection configuration below. Read the active drawing and revision with read_page first. Preview deletions and rewiring with edit_page dryRun before committing. Check the resulting connections with includeErc.";
 
 export function AgentControls() {
   const [open, setOpen] = useState(false);
@@ -53,7 +53,7 @@ export function AgentControls() {
           <div className="agent-overview-copy">
             <span className={`agent-badge${config ? " is-active" : ""}`}><span aria-hidden="true" />{config ? "Connection enabled" : "Connection disabled"}</span>
             <p>{!bridge ? "Agent connections are available in the desktop app. Browser preview does not start a connection." :
-              config ? "Your local MCP client can read and edit the active drawing." : "Connect a local MCP client to read and edit the active drawing."}</p>
+              config ? "Your local client can read all pages, create pages and edit or delete objects on the active page." : "Allow a local client to read all pages, create pages and edit or delete objects on the active page."}</p>
           </div>
           {bridge && <Button variant="solid" type="button" {...(config ? {color: "red" as const} : {})} className={config ? "danger-button" : "primary-button"} disabled={pending} onClick={() => void toggle()}>
             {pending ? "Updating…" : config ? "Disable Agent" : "Enable Agent"}</Button>}

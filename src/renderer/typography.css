@@ -1,0 +1,44 @@
+/* Only the drawing and editable text inherit the document's family. Toolbars
+   and controls retain the UI font. Authored SVG artwork keeps its own styles. */
+.schematic-canvas .component-art,
+.schematic-canvas .missing-symbol,
+.schematic-canvas .placement-ghost,
+.schematic-canvas .connection-target text,
+.canvas-inline-editor :is(input, textarea),
+.rich-text-content {
+  font-family: var(--diagram-font, sans-serif);
+  font-synthesis: style weight;
+}
+
+.canvas-inline-editor :is(input, textarea, .rich-text-content) {
+  font-size: inherit;
+  font-weight: inherit;
+  font-style: inherit;
+}
+
+.rich-text-content .rich-text-bold {
+  font-weight: 700;
+}
+
+.rich-text-content .rich-text-italic {
+  font-style: italic;
+}
+
+.rich-text-content :where([data-lexical-text]) {
+  font-size: calc(var(--drawic-font-size-scale, 1) * 1em);
+}
+
+.rich-text-content :is(sub, sup) {
+  font-size: calc(var(--drawic-font-size-scale, 1) * var(--diagram-script-scale) * 1em);
+  line-height: 0;
+  margin-inline-start: var(--diagram-script-gap);
+  vertical-align: var(--diagram-script-drop);
+}
+
+.rich-text-content sub {
+  vertical-align: calc(-1 * var(--diagram-script-drop));
+}
+
+.drawing-shape.note .rich-text-content p:first-child {
+  font-size: calc(1em + var(--diagram-note-heading-extra));
+}

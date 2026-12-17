@@ -2,6 +2,8 @@ import { AppTheme, Button, ownsShortcut } from "./ui";
 import { AgentControls } from "./components/AgentControls";
 import { EditorSession } from "../core/editorSession";
 import type { LibraryActions } from "./deviceWorkspace";
+import { useCircuitClipboard } from "./useCircuitClipboard";
+import { pasteCircuit, selectNet } from "../core/duplicateSelection";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   defaultDeviceValue,
@@ -14,8 +16,8 @@ import {
 } from "../core/library";
 import {
   embedReferencedDevices,
-  emptyUserDeviceLibrary,
   mergeDeviceSymbols,
+  sameDeviceRecord,
   missingSymbolIds,
 } from "../core/deviceLibraryRegistry";
 import {
@@ -43,6 +45,7 @@ import {
   updateWirePoints,
 } from "../core/editor";
 import { buildConnectivity } from "../core/connectivity";
+import { removeWire } from "../core/wireDeletion";
 import { runElectricalRules } from "../core/erc";
 import { buildSchematicSvg } from "../core/export/svg";
 import { symbolLabelPosition } from "../core/geometry";
@@ -63,9 +66,12 @@ import {
   pageById,
   parseProjectText,
   serializeProject,
+  selectionOnPage,
   type Annotation,
   type Diagnostic,
+  type ConnectionAnchor,
   type DrawicDocument,
+  type DrawingPage,
   type Point,
   type SelectionRef,
   type ShapeKind,
@@ -91,6 +97,8 @@ import {
   type EditorLogEntry,
 } from "./components/ConsolePanel";
 import { ExportDialog, NameDialog, UnsavedDialog } from "./components/Dialogs";
+import { DraftStatus } from "./components/CommitField";
+import { CanvasContextBar } from "./components/CanvasContextBar";
 import { ErcPanel } from "./components/ErcPanel";
 import { Icon } from "./components/Icons";
 import { LibraryPanel } from "./components/LibraryPanel";
@@ -147,6 +155,12 @@ function nextPageName(document: DrawicDocument): string {
   return `Page ${index}`;
 }
 
+// Canvas pointer handlers can unmount the current field before native blur.
+function finishFieldEdit(target?: EventTarget | null) {
+  const field = window.document.activeElement;
+  if (field instanceof HTMLElement && field !== target && field.closest("[data-commit-field]")) field.blur();
+}
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "An unexpected error occurred.";
 }
@@ -160,6 +174,7 @@ export function App() {
   const history = React.useSyncExternalStore(session.subscribe, session.snapshot);
   const setHistory = session.update;
   const workspace = useRef<LibraryActions | null>(null);
+  const [fieldDirty, setFieldDirty] = useState(false);
   const [editorDirty, setEditorDirty] = useState(false);
   const draftFile = useRef<DeviceLibraryFile | null>(null);
   const [savedText, setSavedText] = useState(() => serializeProject(initialDocument));
@@ -170,8 +185,12 @@ export function App() {
   const [tool, setTool] = useState<EditorTool>("select");
   const [placementSymbol, setPlacementSymbol] = useState<SymbolDefinition | null>(null);
   const [libraryVisible, setLibraryVisible] = useState(true);
-  const [propertiesVisible, setPropertiesVisible] = useState(true);
-  const [diagnostics, setDiagnostics] = useState<Diagnostic[] | null>(null);
+  const [propertiesVisible, setPropertiesVisible] = useState(false);
+  const [ercOpen, setErcOpen] = useState(false);
+  const [diagnosticPin, setDiagnosticPin] = useState<ConnectionAnchor | null>(null);
+  const [recentDevices, setRecentDevices] = useState<string[]>([]);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const [viewControlsHost, setViewControlsHost] = useState<HTMLDivElement | null>(null);
   const [logs, setLogs] = useState<EditorLogEntry[]>([]);
   const [consoleOpen, setConsoleOpen] = useState(false);
   const [nameDialog, setNameDialog] = useState<NameDialogState>(null);
@@ -202,7 +221,8 @@ export function App() {
   } | null>(null);
   const launchChecked = useRef(false);
   const recoveryChecked = useRef(false);
-  const userLibraryChecked = useRef(false);
+  const [libraryLoad, setLibraryLoad] = useState<"loading" | "ready" | "failed">("loading");
+  const [libraryError, setLibraryError] = useState("");
   const logSequence = useRef(0);
   const historyPreview = useRef(createHistoryPreview<DrawicDocument>());
 
@@ -237,6 +257,10 @@ export function App() {
     () => buildConnectivity(page, library),
     [library, page],
   );
+  const diagnostics = useMemo(
+    () => runElectricalRules(page, library, pageConnectivity),
+    [page, library, pageConnectivity],
+  );
   const userLibraryText = useMemo(
     () =>
       userLibraryFile ? serializeDeviceLibraryFile(userLibraryFile) : null,
@@ -250,8 +274,16 @@ export function App() {
     [savedUserLibraryFile],
   );
   const userLibraryDirty = userLibraryText !== savedUserLibraryText;
-  const dirty = serialized !== savedText;
-  const visiblePathName = filePath ?? `${document.title}.drawic.json`;
+  const dirty = fieldDirty || serialized !== savedText;
+  const exportPreview = useMemo(() => {
+    if (!exportOpen) return null;
+    try {
+      const svg = buildSchematicSvg(page, library, document.typography ? { typography: document.typography } : {});
+      return { svg, url: "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg) };
+    } catch (error) {
+      return { error: errorMessage(error) };
+    }
+  }, [exportOpen, page, library, document.typography]);
   const selectionKey = useMemo(
     () =>
       selection
@@ -311,9 +343,20 @@ export function App() {
     try {
       const focused = window.document.activeElement;
       const typing = focused instanceof HTMLElement && (focused.isContentEditable || focused.matches("input, textarea, select"));
-      const busy = Boolean(historyPreview.current.active || gestureActive.current || inlineEditing || deviceLibraryOpen || pendingAction || nameDialog || recovery || typing);
-      const result = session.request(request, page.id, library, busy);
-      if ("committedRevision" in result && !result.replayed) appendLog("Agent edited " + result.ids.length + " objects in " + page.name, "success");
+      const busy = Boolean(historyPreview.current.active || gestureActive.current || inlineEditing || deviceLibraryOpen || pendingAction || nameDialog || recovery || exportOpen || typing);
+      const result = session.request(request, page.id, library, busy, {
+        selection, builtIn: builtInLibrary, userLibrary: userLibraryFile,
+      });
+      if ("committedRevision" in result && !result.replayed) {
+        const { added, modified, removed } = result.changes;
+        if (removed && selection.length) {
+          const current = pageById(session.snapshot().present, page.id);
+          setSelection(selectionOnPage(current, selection));
+        }
+        setDiagnosticPin(null);
+        appendLog((result.undone ? "Agent undo" : "Agent edit") +
+          " · " + added + " added, " + modified + " modified, " + removed + " removed", "success");
+      }
       if (JSON.stringify(result).length > 240000) throw new Error("response_limit");
       window.drawic.agent?.reply(id,result);
     } catch (e) {
@@ -321,11 +364,44 @@ export function App() {
       appendLog("Agent: " + error, "warning");
       window.drawic.agent?.reply(id,{error, sessionId:session.sessionId, revision:session.revision});
     }
-  }), [appendLog, session, page, library, inlineEditing, deviceLibraryOpen, pendingAction, nameDialog, recovery]);
+  }), [appendLog, session, page, library, inlineEditing, deviceLibraryOpen, pendingAction, nameDialog, recovery, exportOpen, selection, userLibraryFile]);
+
+  const startPaste = useCallback(() => {
+    endHistoryPreview();
+    setTool("select");
+    setPlacementSymbol(null);
+    setSelection([]);
+    setDiagnosticPin(null);
+    setErcOpen(false);
+  }, [endHistoryPreview]);
+  const { copy, paste, preview, cancel: cancelPaste, clear: clearClipboard, canPaste, notice } =
+    useCircuitClipboard(page, library, selection,
+      !deviceLibraryOpen && !inlineEditing && !nameDialog && !pendingAction && !exportOpen,
+      startPaste);
+
+  const placeCircuit = useCallback((prepared: DrawingPage, delta: Point) => {
+    const result = pasteCircuit(document, page.id, prepared, delta);
+    commitDocument(result.document);
+    setSelection(result.selection);
+    setErcOpen(false);
+    cancelPaste();
+  }, [cancelPaste, commitDocument, document, page.id]);
+
+  const expandNets = useCallback((items: readonly SelectionRef[]) => {
+    const next = [...items];
+    for (const item of items) {
+      if (item.kind !== "wire") continue;
+      for (const ref of selectNet(page, item.id)) {
+        if (!next.some(entry => entry.kind === ref.kind && entry.id === ref.id)) next.push(ref);
+      }
+    }
+    setSelection(next);
+  }, [page]);
 
   const replaceDocument = useCallback(
     (next: DrawicDocument, saved: string | null, path: string | null, resetHistory = true) => {
       resetHistoryPreview(historyPreview.current);
+      clearClipboard();
       if (resetHistory) {
         session.replace(next);
       } else {
@@ -338,17 +414,20 @@ export function App() {
       setActivePageId(next.pages[0]?.id ?? "");
       setSelection([]);
       setPlacementSymbol(null);
+      setDiagnosticPin(null);
       setTool("select");
-      setDiagnostics(null);
+      setErcOpen(false);
     },
-    [commitDocument],
+    [commitDocument, clearClipboard],
   );
 
   const saveProject = useCallback(
     async (forceDialog = false): Promise<boolean> => {
       try {
+        finishFieldEdit();
         const savingSession = session.sessionId;
-        const embedded = embedReferencedDevices(history.present, {
+        const savingDocument = session.snapshot().present;
+        const embedded = embedReferencedDevices(savingDocument, {
           builtIn: builtInLibrary,
           ...(draftFile.current ? { userLibrary: draftFile.current } : {}),
         });
@@ -357,19 +436,19 @@ export function App() {
           path: forceDialog ? null : filePath,
           suggestedName: projectNameFromPath(filePath),
           content,
-          projectId: history.present.id,
+          projectId: savingDocument.id,
         });
         if (result.canceled || !result.path || session.sessionId !== savingSession) {
           return false;
         }
         setFilePath(result.path);
         setHistory((current) =>
-          current.present === history.present
+          current.present === savingDocument
             ? { ...current, present: embedded.document }
             : current,
         );
         setSavedText(content);
-        await window.drawic.clearRecovery(history.present.id);
+        await window.drawic.clearRecovery(savingDocument.id);
         appendLog(`Saved ${projectNameFromPath(result.path)}.drawic.json`, "success");
         if (embedded.missing.length > 0) {
           appendLog(
@@ -383,7 +462,7 @@ export function App() {
         return false;
       }
     },
-    [appendLog, filePath, history.present, userLibraryFile],
+    [appendLog, filePath, session],
   );
 
   const loadOpenPayload = useCallback(
@@ -419,6 +498,7 @@ export function App() {
   const guardUnsaved = useCallback(
     (action: PendingAction) => {
       if (dirty) {
+        finishFieldEdit();
         setPendingAction(() => action);
       } else {
         void action();
@@ -482,7 +562,7 @@ export function App() {
       setExportOpen(false);
       try {
         const activePage = pageById(history.present, activePageId);
-        const svg = buildSchematicSvg(activePage, library, {
+        const svg = exportPreview?.svg ?? buildSchematicSvg(activePage, library, {
           ...(document.typography
             ? { typography: document.typography }
             : {}),
@@ -502,7 +582,7 @@ export function App() {
         appendLog(`Export failed: ${errorMessage(error)}`, "error");
       }
     },
-    [activePageId, appendLog, document.typography, filePath, history.present, library],
+    [activePageId, appendLog, document.typography, exportPreview, filePath, history.present, library],
   );
 
   const saveSpiceFile = useCallback(async () => {
@@ -525,35 +605,35 @@ export function App() {
     }
   }, [activePageId, appendLog, filePath, history.present, library]);
 
-  const runErc = useCallback(() => {
-    setDiagnostics(runElectricalRules(pageById(history.present, activePageId), library));
-  }, [activePageId, history.present, library]);
-
-  const goToDiagnostic = useCallback(
-    (itemId: string) => {
-      const active = pageById(history.present, activePageId);
-      if (active.nodes.some((node) => node.id === itemId)) {
-        setSelection([{ kind: "node", id: itemId }]);
-      } else if (allWires(active).some(({ wire }) => wire.id === itemId)) {
-        setSelection([{ kind: "wire", id: itemId }]);
-      } else if (active.annotations.some((annotation) => annotation.id === itemId)) {
-        setSelection([{ kind: "annotation", id: itemId }]);
-      }
-    },
-    [activePageId, history.present],
-  );
+  const runErc = useCallback(() => setErcOpen(true), []);
+  const goToDiagnostic = (item: Diagnostic) => {
+    const { itemId, pinId } = item;
+    if (!itemId) return;
+    changeTool("select");
+    if (page.nodes.some(node => node.id === itemId)) {
+      setSelection([{ kind: "node", id: itemId }]);
+      if (pinId) setDiagnosticPin({ deviceId: itemId, pinId });
+    } else if (findWire(page, itemId)) {
+      setSelection([{ kind: "wire", id: itemId }]);
+    } else if (page.annotations.some(annotation => annotation.id === itemId)) {
+      setSelection([{ kind: "annotation", id: itemId }]);
+    }
+    setErcOpen(false);
+  };
 
   const undo = useCallback(() => {
+    cancelPaste();
     endHistoryPreview();
     setHistory((current) => undoHistory(current));
-    setDiagnostics(null);
-  }, [endHistoryPreview]);
+    setErcOpen(false);
+  }, [cancelPaste, endHistoryPreview]);
 
   const redo = useCallback(() => {
+    cancelPaste();
     endHistoryPreview();
     setHistory((current) => redoHistory(current));
-    setDiagnostics(null);
-  }, [endHistoryPreview]);
+    setErcOpen(false);
+  }, [cancelPaste, endHistoryPreview]);
 
   useEffect(() => {
     endHistoryPreview();
@@ -563,16 +643,24 @@ export function App() {
     if (selection.length === 0) {
       return;
     }
-    commitMutation((current) => removeSelection(current, activePageId, selection));
+    const item = selection.length === 1 ? selection[0] : undefined;
+    commitMutation((current) => {
+      if (item?.kind === "wire") {
+        return findWire(pageById(current, activePageId), item.id)
+          ? removeWire(current, activePageId, item.id, library)
+          : current;
+      }
+      return removeSelection(current, activePageId, selection);
+    });
     setSelection([]);
-    setDiagnostics(null);
-  }, [activePageId, commitMutation, selection]);
+    setErcOpen(false);
+  }, [activePageId, commitMutation, selection, library]);
 
   const rotateSelected = useCallback(() => {
     commitMutation((current) =>
       rotateSelection(current, activePageId, selection, library),
     );
-    setDiagnostics(null);
+    setErcOpen(false);
   }, [activePageId, commitMutation, library, selection]);
 
   const reorderSelected = useCallback(
@@ -592,7 +680,7 @@ export function App() {
       commitMutation((current) =>
         reorderPageObjects(current, page.id, ids, direction),
       );
-      setDiagnostics(null);
+      setErcOpen(false);
     },
     [commitMutation, page.id, selection],
   );
@@ -604,21 +692,21 @@ export function App() {
     }
     commitDocument(result.document);
     setSelection(result.selection);
-    setDiagnostics(null);
+    setErcOpen(false);
   }, [commitDocument, document, library, page.id, selection]);
 
   const mirrorSelected = useCallback(() => {
     commitMutation((current) =>
       mirrorSelection(current, activePageId, selection, library),
     );
-    setDiagnostics(null);
+    setErcOpen(false);
   }, [activePageId, commitMutation, library, selection]);
 
   const mirrorSelectedVertical = useCallback(() => {
     commitMutation((current) =>
       mirrorSelectionVertical(current, activePageId, selection, library),
     );
-    setDiagnostics(null);
+    setErcOpen(false);
   }, [activePageId, commitMutation, library, selection]);
 
   const placeAt = useCallback(
@@ -632,8 +720,8 @@ export function App() {
         active.nodes.map((node) => node.reference),
       );
       const id = createIdentifier("node");
-      commitMutation((current) =>
-        addComponent(current, activePageId, {
+      commitMutation((current) => {
+        const placed = addComponent(current, activePageId, {
           symbol: placementSymbol,
           reference,
           value: defaultDeviceValue(placementSymbol.id, placementSymbol),
@@ -641,9 +729,17 @@ export function App() {
           id,
           library,
           rotation,
-        }),
-      );
+        });
+        // Keep edits to the library from changing pins in an unsaved drawing.
+        if (builtInLibrary.byId.has(placementSymbol.id) ||
+            current.embeddedLibrary?.devices.some(device => device.id === placementSymbol.id)) return placed;
+        return embedReferencedDevices(placed, {
+          builtIn: builtInLibrary, userLibrary: draftFile.current,
+        }).document;
+      });
       setSelection([{ kind: "node", id }]);
+      setRecentDevices(previous => previous[0] === placementSymbol.id ? previous :
+        [placementSymbol.id, ...previous.filter(id => id !== placementSymbol.id)].slice(0, 4));
       appendLog(`Placed ${reference}. Placement remains active.`);
     },
     [activePageId, appendLog, commitMutation, history.present, library, placementSymbol],
@@ -670,18 +766,21 @@ export function App() {
         }),
       );
       setSelection([{ kind: "wire", id }]);
-      setDiagnostics(null);
+      setDiagnosticPin(null);
+      setErcOpen(false);
     },
     [activePageId, commitMutation],
   );
 
   const addJunctionPoint = useCallback(
     (point: Point) => {
-      commitMutation((current) => addJunction(current, activePageId, point));
+      const next = addJunction(document, activePageId, point);
+      if (next === document) return;
+      commitDocument(next);
       appendLog("Junction added. Crossing wires now share a net at this point.");
-      setDiagnostics(null);
+      setErcOpen(false);
     },
-    [activePageId, appendLog, commitMutation],
+    [activePageId, appendLog, commitDocument, document],
   );
 
   const duplicateDevice = useCallback(
@@ -704,7 +803,7 @@ export function App() {
         ),
       );
       setSelection([{ kind: "node", id }]);
-      setDiagnostics(null);
+      setErcOpen(false);
       appendLog("Device duplicated.");
       if (tool === "duplicate") {
         setTool("select");
@@ -718,7 +817,7 @@ export function App() {
       commitMutation((current) =>
         updateWirePoints(current, page.id, wireId, points),
       );
-      setDiagnostics(null);
+      setErcOpen(false);
     },
     [commitMutation, page.id],
   );
@@ -733,7 +832,7 @@ export function App() {
         addShapeOperation(current, page.id, { ...bounds, kind, id }),
       );
       setSelection([{ kind: "shape", id }]);
-      setDiagnostics(null);
+      setErcOpen(false);
       if (kind === "note") {
         setPendingNoteShapeId(id);
       } else {
@@ -769,7 +868,7 @@ export function App() {
         }),
       );
       setSelection([{ kind: "annotation", id }]);
-      setDiagnostics(null);
+      setErcOpen(false);
       if (kind === "text") {
         setPendingTextAnnotationId(id);
       }
@@ -805,7 +904,7 @@ export function App() {
           name,
         ),
       );
-      setDiagnostics(null);
+      setErcOpen(false);
     },
     [
       activePageId,
@@ -820,7 +919,7 @@ export function App() {
       commitMutation((current) =>
         updateNetColorForWire(current, activePageId, wireId, color),
       );
-      setDiagnostics(null);
+      setErcOpen(false);
     },
     [activePageId, commitMutation],
   );
@@ -828,10 +927,10 @@ export function App() {
   const updateTypography = useCallback(
     (patch: Parameters<typeof updateDocumentTypography>[1]) => {
       commitMutation((current) =>
-        updateDocumentTypography(current, patch),
+        updateDocumentTypography(current, patch, library),
       );
     },
-    [commitMutation],
+    [commitMutation, library],
   );
 
   const resetNodeLabelAppearance = useCallback(
@@ -875,13 +974,15 @@ export function App() {
         commitMutation((current) =>
           moveNodes(current, activePageId, ids, delta, library),
         );
-        setDiagnostics(null);
+        setErcOpen(false);
       }
     },
     [activePageId, commitMutation, library, selection],
   );
 
   const changeTool = useCallback((nextTool: EditorTool) => {
+    cancelPaste();
+    setDiagnosticPin(null);
     setTool(nextTool);
     if (nextTool !== "place") {
       setPlacementSymbol(null);
@@ -893,13 +994,38 @@ export function App() {
     } else if (nextTool === "duplicate") {
       appendLog("Duplicate: click a device to copy it.");
     }
-  }, [appendLog]);
+  }, [cancelPaste, appendLog]);
+
+  const canDuplicateGroup = selection.length > 1 && selection.some(item =>
+    item.kind === "node" || item.kind === "shape" || (item.kind === "annotation" &&
+      page.annotations.some(label => label.id === item.id && label.kind === "text")));
+  const activateTool = useCallback((next: EditorTool) => {
+    if (next === "duplicate" && canDuplicateGroup) {
+      changeTool("select");
+      duplicateSelectedObjects();
+    } else {
+      changeTool(next);
+    }
+  }, [canDuplicateGroup, changeTool, duplicateSelectedObjects]);
 
   const chooseSymbol = useCallback((symbol: SymbolDefinition) => {
+    cancelPaste();
+    setDiagnosticPin(null);
     setPlacementSymbol(symbol);
     setTool("place");
     appendLog(`Placement mode: ${symbol.label}. Escape finishes continuous placement.`);
-  }, [appendLog]);
+  }, [cancelPaste, appendLog]);
+
+  React.useLayoutEffect(() => {
+    changeTool("select");
+    setErcOpen(false);
+  }, [page.id, document.id, changeTool]);
+
+  useEffect(() => {
+    if (diagnosticPin && !diagnostics.some(item =>
+      item.itemId === diagnosticPin.deviceId && item.pinId === diagnosticPin.pinId
+    )) setDiagnosticPin(null);
+  }, [diagnosticPin, diagnostics]);
 
   const createPageWithName = useCallback(
     (name: string) => {
@@ -930,7 +1056,7 @@ export function App() {
       );
       setActivePageId(newPageId);
       setSelection([]);
-      setDiagnostics(null);
+      setErcOpen(false);
       appendLog("Page duplicated.");
     },
     [appendLog, commitMutation],
@@ -948,7 +1074,7 @@ export function App() {
         setActivePageId(fallback.id);
       }
       setSelection([]);
-      setDiagnostics(null);
+      setErcOpen(false);
     },
     [activePageId, commitMutation, document.pages],
   );
@@ -970,27 +1096,25 @@ export function App() {
   }, []);
 
   const openDeviceLibrary = useCallback(() => {
+    cancelPaste();
     setDeviceLibraryOpen(true);
-  }, []);
+  }, [cancelPaste]);
 
-  const saveUserLibrary = useCallback(async (): Promise<boolean> => {
+  const saveUserLibrary = useCallback(async (file?: DeviceLibraryFile): Promise<boolean> => {
+    const next = file ?? draftFile.current;
+    if (libraryLoad !== "ready" || !next) return false;
+    const content = serializeDeviceLibraryFile(next);
+    if (savedUserLibraryText === content) return true;
     try {
-      const library = draftFile.current ?? emptyUserDeviceLibrary();
-      await window.drawic.saveUserDeviceLibrary({
-        content: serializeDeviceLibraryFile(library),
-      });
-      if (!draftFile.current) setUserLibraryFile(library);
-      setSavedUserLibraryFile(library);
+      await window.drawic.saveUserDeviceLibrary({ content });
+      setSavedUserLibraryFile(next);
       appendLog("Saved the custom device library.", "success");
       return true;
     } catch (error) {
-      appendLog(
-        `Device library save failed: ${errorMessage(error)}`,
-        "error",
-      );
+      appendLog(`Device library save failed: ${errorMessage(error)}`, "error");
       return false;
     }
-  }, [appendLog, userLibraryFile]);
+  }, [appendLog, libraryLoad, savedUserLibraryText]);
 
   const importUserLibrary = useCallback(
     () => window.drawic.importDeviceLibrary(),
@@ -1006,7 +1130,7 @@ export function App() {
     [],
   );
 
-  const refreshEmbeddedDevices = useCallback(() => {
+  const refreshEmbeddedDevices = useCallback((apply = false) => {
     const result = embedReferencedDevices(history.present, {
       builtIn: builtInLibrary,
       ...(userLibraryFile ? { userLibrary: userLibraryFile } : {}),
@@ -1014,15 +1138,24 @@ export function App() {
     });
     if (result.incompatiblePins.length) {
       const details = result.incompatiblePins.slice(0, 3).map(issue =>
-        `${issue.page}: ${issue.device} pin ${issue.pin} (wire ${issue.wire})`);
+        `${issue.page}: ${issue.device} pin ${issue.pin} (attachment ${issue.wire})`);
       return { kind: "error" as const, message: `Refresh blocked. ${result.incompatiblePins.length} connected endpoint(s) reference missing pins. ${details.join("; ")}. Project devices were kept.` };
     }
+    const previous = new Map(history.present.embeddedLibrary?.devices.map(record => [record.id, record]));
+    const changed = new Set(result.document.embeddedLibrary?.devices.flatMap(record => {
+      const old = previous.get(record.id);
+      return old && sameDeviceRecord(old, record) ? [] : [record.id];
+    }));
+    const counts = history.present.pages.map(page =>
+      page.nodes.filter(node => changed.has(node.symbolId)).length).filter(Boolean);
+    const instances = counts.reduce((sum, count) => sum + count, 0);
+    const missing = result.missing.length ? ` Missing devices: ${result.missing.join(", ")}.` : "";
+    if (!changed.size) return { kind: "info" as const, message: "No device updates available." + missing };
+    const scope = `${instances} instance${instances === 1 ? "" : "s"} on ${counts.length} page${counts.length === 1 ? "" : "s"}`;
+    if (!apply) return { kind: "confirm" as const,
+      message: `Update ${scope} from the current library? This includes pending library edits. You can undo the update.` + missing };
     commitDocument(result.document);
-    const count = result.document.embeddedLibrary?.devices.length ?? 0;
-    if (result.missing.length > 0) {
-      return { kind: "info" as const, message: `Refreshed ${count} project device definition(s); ${result.missing.length} still missing.` };
-    }
-    return { kind: "success" as const, message: `Refreshed ${count} project device definition(s) from the draft library.` };
+    return { kind: "success" as const, message: `Updated ${scope}.` + missing };
   }, [commitDocument, history.present, userLibraryFile]);
 
   useEffect(() => {
@@ -1030,26 +1163,23 @@ export function App() {
   }, [dirty, userLibraryDirty, editorDirty]);
 
   useEffect(() => {
-    if (userLibraryChecked.current) {
-      return;
-    }
-    userLibraryChecked.current = true;
-    void window.drawic
-      .loadUserDeviceLibrary()
-      .then((content) => {
-        if (content) {
-          const parsed = parseDeviceLibraryText(content, { sanitize: true });
-          setUserLibraryFile(parsed);
-          setSavedUserLibraryFile(parsed);
-        }
-      })
-      .catch((error) =>
-        appendLog(
-          `Could not load custom devices: ${errorMessage(error)}`,
-          "warning",
-        ),
-      );
-  }, [appendLog]);
+    if (libraryLoad !== "loading") return;
+    let cancelled = false;
+    void window.drawic.loadUserDeviceLibrary().then(content => {
+      if (cancelled) return;
+      const parsed = content === null ? null : parseDeviceLibraryText(content, { sanitize: true });
+      setUserLibraryFile(parsed);
+      setSavedUserLibraryFile(parsed);
+      setLibraryLoad("ready");
+      setLibraryError("");
+    }).catch(error => {
+      if (cancelled) return;
+      setLibraryLoad("failed");
+      setLibraryError(errorMessage(error));
+      appendLog(`Could not load custom devices: ${errorMessage(error)}`, "warning");
+    });
+    return () => { cancelled = true; };
+  }, [appendLog, libraryLoad]);
 
   useEffect(() => {
     applyThemeToDocument(theme);
@@ -1149,8 +1279,8 @@ export function App() {
         if (deviceLibraryOpen) {
           return;
         }
-        setPlacementSymbol(null);
-        setTool("select");
+        changeTool("select");
+        setErcOpen(false);
         setExportOpen(false);
         setNameDialog(null);
         return;
@@ -1161,7 +1291,14 @@ export function App() {
       if (isTyping) {
         return;
       }
-      if (event.key === "`") {
+      if (event.key === "/" && !event.ctrlKey && !event.altKey && !event.metaKey) {
+        event.preventDefault();
+        setLibraryVisible(true);
+        window.requestAnimationFrame(() => {
+          searchRef.current?.focus();
+          searchRef.current?.select();
+        });
+      } else if (event.key === "`") {
         event.preventDefault();
         setConsoleOpen((open) => !open);
       } else if (
@@ -1180,10 +1317,10 @@ export function App() {
       ) {
         event.preventDefault();
         undo();
-      } else if (event.key.toLowerCase() === "v") {
+      } else if (!event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === "v") {
         event.preventDefault();
         changeTool("select");
-      } else if (event.key.toLowerCase() === "w") {
+      } else if (!event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === "w") {
         event.preventDefault();
         changeTool("wire");
       } else if (
@@ -1193,7 +1330,7 @@ export function App() {
         event.key.toLowerCase() === "c"
       ) {
         event.preventDefault();
-        changeTool("duplicate");
+        activateTool("duplicate");
       } else if (
         !event.ctrlKey &&
         !event.metaKey &&
@@ -1206,14 +1343,14 @@ export function App() {
     };
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
-  }, [changeTool, deleteSelection, deviceLibraryOpen, undo]);
+  }, [activateTool, changeTool, deleteSelection, deviceLibraryOpen, undo]);
 
   const handleCommand = useCallback(
     (command: AppCommand) => {
       if (workspace.current) {
         if (command === "save-project-before-close") {
           void (async () => {
-            if ((editorDirty || userLibraryDirty) && !await workspace.current?.saveAll()) return;
+            if ((editorDirty || userLibraryDirty) && !await workspace.current?.saveAll(editorDirty)) return;
             if (!dirty || await saveProject(false)) window.drawic.finishClose();
           })();
         } else workspace.current.command(command);
@@ -1233,11 +1370,13 @@ export function App() {
           void saveProject(true);
           break;
         case "save-project-before-close":
-          void saveProject(false).then((saved) => {
-            if (saved) {
-              window.drawic.finishClose();
+          void (async () => {
+            if (userLibraryDirty && !await saveUserLibrary()) {
+              openDeviceLibrary();
+              return;
             }
-          });
+            if (!dirty || await saveProject(false)) window.drawic.finishClose();
+          })();
           break;
         case "undo":
           undo();
@@ -1284,7 +1423,7 @@ export function App() {
       }
     },
     [
-      dirty, editorDirty, userLibraryDirty, deleteSelection,
+      dirty, editorDirty, userLibraryDirty, deleteSelection, saveUserLibrary,
       exportDiagram,
       importSpiceFile,
       mirrorSelected,
@@ -1355,26 +1494,36 @@ export function App() {
   }, [pendingAction]);
 
   return (
-    <AppTheme appearance={theme}><div className="app-shell">
+    <DraftStatus.Provider value={setFieldDirty}>
+    <AppTheme appearance={theme}>
+    <div className="app-shell" onPointerDownCapture={event => finishFieldEdit(event.target)}>
       <TitleBar
-        documentTitle={`${projectNameFromPath(filePath)}${dirty ? " •" : ""}`}
+        documentTitle={projectNameFromPath(filePath)}
+        dirty={dirty}
         platform={window.drawic.platform}
         theme={theme}
         actions={<AgentControls />}
         onToggleTheme={() => setThemePreference(theme === "dark" ? "light" : "dark")}
-      />
-      <Toolbar
-        tool={tool}
-        canUndo={history.past.length > 0}
-        canRedo={history.future.length > 0}
-        onNew={newProject}
-        onOpen={openProject}
-        onSave={() => void saveProject(false)}
-        onTool={changeTool}
-        onUndo={undo}
-        onRedo={redo}
-        onExport={exportOpenHandler}
-      />
+      >
+        {!deviceLibraryOpen && <Toolbar
+          tool={tool}
+          canUndo={history.past.length > 0}
+          canRedo={history.future.length > 0}
+          onNew={newProject}
+          onOpen={openProject}
+          onSave={() => void saveProject(false)}
+          onSaveAs={() => void saveProject(true)}
+          onImport={() => void importSpiceFile()}
+          onTool={activateTool}
+          onUndo={undo}
+          onRedo={redo}
+          onExport={exportOpenHandler}
+          libraryVisible={libraryVisible}
+          propertiesVisible={propertiesVisible}
+          onToggleLibrary={() => setLibraryVisible(open => !open)}
+          onToggleProperties={() => setPropertiesVisible(open => !open)}
+        />}
+      </TitleBar>
 
       {recovery ? (
         <div className="recovery-banner" role="status">
@@ -1393,53 +1542,30 @@ export function App() {
         </div>
       ) : null}
 
-      <div
-        className={`workspace${libraryVisible ? " has-library" : " no-library"}${propertiesVisible ? " has-properties" : " no-properties"}`}
-      >
-        {libraryVisible ? (
-          <LibraryPanel
-            symbols={library}
-            selectedSymbolId={placementSymbol?.id ?? null}
-            onSelect={chooseSymbol}
-            onCollapse={() => setLibraryVisible(false)}
-            onManageDevices={openDeviceLibrary}
-          />
-        ) : (
-          <Button
-            type="button"
-            className="panel-rail panel-rail-left"
-            onClick={() => setLibraryVisible(true)}
-            aria-label="Show device library"
-          >
-            <span>Devices</span>
-            <Icon name="chevron" />
-          </Button>
-        )}
+      <div className="workspace">
+        <LibraryPanel
+          collapsed={!libraryVisible}
+          searchRef={searchRef}
+          recent={recentDevices}
+          symbols={library}
+          selectedSymbolId={placementSymbol?.id ?? null}
+          onSelect={chooseSymbol}
+          onCollapse={() => setLibraryVisible(false)}
+          onManageDevices={openDeviceLibrary}
+        />
 
         <main className="editor-column">
-          <PageBar
-            pages={document.pages}
-            activePageId={page.id}
-            onSelect={(pageId) => {
-              setActivePageId(pageId);
-              setSelection([]);
-              setDiagnostics(null);
-            }}
-            onAdd={() =>
-              setNameDialog({ kind: "new-page", initial: nextPageName(document) })
-            }
-            onRenamePage={(pageId) =>
-              setNameDialog({
-                kind: "rename-page",
-                initial: pageById(document, pageId)?.name ?? page.name,
-                pageId,
-              })
-            }
-            onDuplicatePage={duplicatePageById}
-            onDeletePage={deletePageById}
-            onMoveTo={movePageTo}
-          />
           <SchematicCanvas
+            pastePreview={preview}
+            canPaste={canPaste}
+            onCopyCircuit={copy}
+            onSelectNets={expandNets}
+            onStartPaste={paste}
+            onCommitCircuit={placeCircuit}
+            onCancelPaste={cancelPaste}
+            pageConnectivity={pageConnectivity}
+            viewControlsHost={viewControlsHost}
+            diagnosticPin={diagnosticPin}
             shortcutsEnabled={!deviceLibraryOpen}
             onGestureChange={markGesture}
             page={page}
@@ -1448,7 +1574,10 @@ export function App() {
             tool={tool}
             placementSymbol={placementSymbol}
             selection={selection}
-            onSelectionChange={setSelection}
+            onSelectionChange={items => {
+              setDiagnosticPin(null);
+              setSelection(items);
+            }}
             onPlace={placeAt}
             onDuplicateNode={duplicateDevice}
             onAddWire={addWire}
@@ -1516,9 +1645,33 @@ export function App() {
             }
             onInlineEditingChange={setInlineEditing}
           />
+          {!preview && !inlineEditing && !ercOpen && (!propertiesVisible || diagnosticPin || tool === "place") && (
+            <CanvasContextBar
+              key={selectionKey}
+              tool={tool}
+              placement={placementSymbol}
+              selection={selection}
+              page={page}
+              library={library}
+              connectivity={pageConnectivity}
+              diagnosticPin={diagnosticPin}
+              onStartWire={() => setTool("wire")}
+              onInspect={() => setPropertiesVisible(true)}
+              onDismiss={() => {
+                if (tool === "select") setSelection([]);
+                changeTool("select");
+              }}
+              onCopy={() => copy(selection)}
+              onSelectNets={() => expandNets(selection)}
+              onDuplicate={canDuplicateGroup ? duplicateSelectedObjects : null}
+              onValue={(id, value) => commitMutation(current =>
+                updateNode(current, page.id, id, { value }, library))}
+              onNetName={updateNetName}
+            />
+          )}
         </main>
 
-        {propertiesVisible ? (
+        {propertiesVisible && (
           <PropertiesPanel
             page={page}
             typography={document.typography}
@@ -1568,16 +1721,6 @@ export function App() {
             onDelete={deleteSelection}
             onCollapse={() => setPropertiesVisible(false)}
           />
-        ) : (
-          <Button
-            type="button"
-            className="panel-rail panel-rail-right"
-            onClick={() => setPropertiesVisible(true)}
-            aria-label="Show properties"
-          >
-            <Icon name="chevron" />
-            <span>Properties</span>
-          </Button>
         )}
       </div>
 
@@ -1590,38 +1733,46 @@ export function App() {
       ) : null}
 
       <footer className="status-bar">
-        <div>
-          <span className="status-led" aria-hidden="true" />
-          <span>{page.name}</span>
-          <span>{page.nodes.length} devices</span>
-          <span>{allWires(page).length} wires</span>
-          <span>{page.annotations.length} labels</span>
-        </div>
-        <div>
-          <span>
-            Tool:{" "}
-            {placementSymbol
-              ? `Place ${placementSymbol.label}`
-              : tool === "net-label"
-                ? "Net Label"
-                : tool}
-          </span>
-          <Button type="button" onClick={runErc}>
-            Run ERC
-          </Button>
-          <Button variant={consoleOpen ? "solid" : "soft"}
-            type="button"
-            className="console-toggle"
-            aria-pressed={consoleOpen}
-            aria-label="Toggle console"
-            title="Toggle session console (`)"
-            onClick={() => setConsoleOpen((open) => !open)}
-          >
-            Log {logs.length > 0 ? `(${logs.length})` : ""}
-          </Button>
-          <span>{dirty ? "Modified" : "Local file synced"}</span>
-          <span>Preview 0.3.0</span>
-        </div>
+        <PageBar
+          pages={document.pages}
+          activePageId={page.id}
+          onSelect={(pageId) => {
+            changeTool("select");
+            setActivePageId(pageId);
+            setSelection([]);
+            setErcOpen(false);
+          }}
+          onAdd={() =>
+            setNameDialog({ kind: "new-page", initial: nextPageName(document) })
+          }
+          onRenamePage={(pageId) =>
+            setNameDialog({
+              kind: "rename-page",
+              initial: pageById(document, pageId)?.name ?? page.name,
+              pageId,
+            })
+          }
+          onDuplicatePage={duplicatePageById}
+          onDeletePage={deletePageById}
+          onMoveTo={movePageTo}
+        />
+        <span className="toolbar-separator" />
+        <Button variant="ghost" className={diagnostics.length ? "erc-trigger" : "erc-trigger is-clear"} aria-label="Run ERC"
+          aria-expanded={ercOpen} title="Electrical rules check" onClick={() => setErcOpen(!ercOpen)}>
+          <Icon name={diagnostics.length ? "warning" : "check"} />
+          ERC{diagnostics.length ? ` · ${diagnostics.length}` : ""}
+        </Button>
+        <span className="tool-state" aria-live="polite">
+          {preview ? "Paste" : notice || tool !== "select" && (placementSymbol ? `Place ${placementSymbol.label}` :
+            tool === "net-label" ? "Net Label" : tool)}
+        </span>
+        <Button variant={consoleOpen ? "soft" : "ghost"}
+          className="console-toggle" aria-pressed={consoleOpen} aria-label="Toggle console"
+          title="Toggle session console (`)" onClick={() => setConsoleOpen(open => !open)}>
+          <Icon name="log" /> Log
+        </Button>
+        <span className="toolbar-separator" />
+        <div ref={setViewControlsHost} />
       </footer>
 
       {deviceLibraryOpen ? (
@@ -1630,6 +1781,17 @@ export function App() {
           userFile={userLibraryFile}
           embeddedFile={document.embeddedLibrary}
           savedUserFile={savedUserLibraryFile}
+          loadState={libraryLoad}
+          loadError={libraryError}
+          onRetry={() => setLibraryLoad("loading")}
+          onPlace={id => {
+            const symbol = library.find(device => device.id === id);
+            if (symbol) {
+              setDeviceLibraryOpen(false);
+              setSelection([]);
+              chooseSymbol(symbol);
+            }
+          }}
           userDirty={userLibraryDirty}
           onClose={() => setDeviceLibraryOpen(false)}
           actions={workspace}
@@ -1644,10 +1806,10 @@ export function App() {
         />
       ) : null}
 
-      {diagnostics ? (
+      {ercOpen && !deviceLibraryOpen ? (
         <ErcPanel
           diagnostics={diagnostics}
-          onClose={() => setDiagnostics(null)}
+          onClose={() => setErcOpen(false)}
           onSelectItem={goToDiagnostic}
         />
       ) : null}
@@ -1676,74 +1838,21 @@ export function App() {
         />
       ) : null}
 
-      {exportOpen ? (
-        <ExportDialog title="Export & tools" onClose={() => setExportOpen(false)}>
-          <div className="export-grid">
-            <Button
-              type="button"
-              onClick={() => {
-                setExportOpen(false);
-                void importSpiceFile();
-              }}
-            >
-              <span className="export-format">SPICE</span>
-              <strong>Import netlist</strong>
-              <small>Basic R, C, L, V, I, D, M, Q elements</small>
-            </Button>
-            <Button
-              type="button"
-              onClick={() => {
-                setExportOpen(false);
-                void saveSpiceFile();
-              }}
-            >
-              <span className="export-format">CIR</span>
-              <strong>Export SPICE</strong>
-              <small>Deterministic local netlist</small>
-            </Button>
-            <Button type="button" onClick={() => void exportDiagram("svg")}>
-              <span className="export-format">SVG</span>
-              <strong>Export vector</strong>
-              <small>Self-contained SVG with no external resources</small>
-            </Button>
-            <Button type="button" onClick={() => void exportDiagram("png")}>
-              <span className="export-format">PNG</span>
-              <strong>Export image</strong>
-              <small>White-paper raster image</small>
-            </Button>
-            <Button type="button" onClick={() => void exportDiagram("pdf")}>
-              <span className="export-format">PDF</span>
-              <strong>Export document</strong>
-              <small>Local bitmap-backed PDF</small>
-            </Button>
-            <Button
-              type="button"
-              onClick={() => {
-                setExportOpen(false);
-                runErc();
-              }}
-            >
-              <span className="export-format">ERC</span>
-              <strong>Check active page</strong>
-              <small>References, dangling pins, and wire geometry</small>
-            </Button>
-            <Button
-              type="button"
-              onClick={() => {
-                setExportOpen(false);
-                openDeviceLibrary();
-              }}
-            >
-              <span className="export-format">DEVICES</span>
-              <strong>Device library</strong>
-              <small>Browse, audit, and create custom devices</small>
-            </Button>
+      {exportPreview && (
+        <ExportDialog title={`Export · ${page.name}`} onClose={() => setExportOpen(false)}>
+          {exportPreview.url
+            ? <img className="export-preview" src={exportPreview.url} alt={`Preview of ${page.name}`} />
+            : <p role="alert">Preview unavailable. {exportPreview.error}</p>}
+          <div className="export-formats">
+            {(["svg", "png", "pdf"] as const).map(kind => (
+              <Button key={kind} onClick={() => void exportDiagram(kind)}>{kind.toUpperCase()}</Button>
+            ))}
+            <Button onClick={() => { setExportOpen(false); void saveSpiceFile(); }}>SPICE</Button>
           </div>
-          <p className="dialog-footnote">
-            Current file: <code>{visiblePathName}</code>
-          </p>
         </ExportDialog>
-      ) : null}
-    </div></AppTheme>
+      )}
+    </div>
+    </AppTheme>
+    </DraftStatus.Provider>
   );
 }

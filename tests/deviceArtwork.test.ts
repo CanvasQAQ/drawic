@@ -167,6 +167,29 @@ describe("device artwork model", () => {
     ).toThrow(/unsupported/i);
   });
 
+  it("validates terminal keys independently of pin names and artwork ids", () => {
+    const frame = { x: -20, y: -20, width: 40, height: 40 };
+    const second = pin({ id: "pin-2", x: 20 });
+    expect(validateDeviceArtwork([rect], [pin(), second], frame))
+      .toContain("Duplicate pin key 1 on pin pin-2.");
+    expect(validateDeviceArtwork([rect], [pin(), { ...second, key: " " }], frame))
+      .toContain("Pin pin-2 needs a key.");
+    expect(validateDeviceArtwork([rect], [pin(), { ...second, key: "2" }], frame)).toEqual([]);
+  });
+
+  it("preserves each untouched off-grid coordinate of an existing pin", () => {
+    const frame = { x: -20, y: -20, width: 40, height: 40 };
+    const options = { originalPins: [pin({ x: -15, y: 3 })], pinGrid: 10 };
+    for (const point of [{ x: -15, y: 10 }, { x: -10, y: 3 }]) {
+      expect(validateDeviceArtwork([rect], [pin(point)], frame, options)).toEqual([]);
+    }
+    for (const point of [{ x: -11, y: 3 }, { x: -15, y: 9 }, { id: "new", x: -15, y: 3 }]) {
+      expect(validateDeviceArtwork([rect], [pin(point)], frame, options)).toEqual([
+        expect.stringMatching(/must sit on the 10-unit grid/),
+      ]);
+    }
+  });
+
   it("validates shape, pin, and frame constraints", () => {
     const frame = { x: -20, y: -20, width: 40, height: 40 };
     expect(validateDeviceArtwork([rect], [pin()], frame)).toEqual([]);

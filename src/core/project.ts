@@ -124,12 +124,9 @@ export function movePage(
 }
 
 function remapAnchor(
-  anchor: ConnectionAnchor | undefined,
+  anchor: ConnectionAnchor,
   nodeIds: ReadonlyMap<string, string>,
-): ConnectionAnchor | undefined {
-  if (!anchor) {
-    return undefined;
-  }
+): ConnectionAnchor {
   return {
     deviceId: nodeIds.get(anchor.deviceId) ?? anchor.deviceId,
     pinId: anchor.pinId,
@@ -147,6 +144,18 @@ export function duplicatePage(
   },
 ): DrawicDocument {
   const source = pageById(document, pageId);
+  return addPage(document, clonePage(source, options), options?.clock ?? nowIso);
+}
+
+/** Re-key the whole graph together so page and selection copies share the same reference rules. */
+export function clonePage(
+  source: DrawingPage,
+  options?: {
+    idFactory?: (prefix: string) => string;
+    pageId?: string;
+    name?: string;
+  },
+): DrawingPage {
   const makeId = options?.idFactory ?? createIdentifier;
   const nodeIds = new Map(source.nodes.map((node) => [node.id, makeId("node")]));
   const netIds = new Map(source.nets.map((net) => [net.id, makeId("net")]));
@@ -180,12 +189,7 @@ export function duplicatePage(
         points: wire.points.map((point) => ({ ...point })),
         start:
           wire.start.kind === "pin"
-            ? {
-                kind: "pin",
-                deviceId:
-                  nodeIds.get(wire.start.deviceId) ?? wire.start.deviceId,
-                pinId: wire.start.pinId,
-              }
+            ? { kind: "pin", ...remapAnchor(wire.start, nodeIds) }
             : wire.start.kind === "junction"
               ? {
                   kind: "junction",
@@ -196,11 +200,7 @@ export function duplicatePage(
               : { kind: "open" },
         end:
           wire.end.kind === "pin"
-            ? {
-                kind: "pin",
-                deviceId: nodeIds.get(wire.end.deviceId) ?? wire.end.deviceId,
-                pinId: wire.end.pinId,
-              }
+            ? { kind: "pin", ...remapAnchor(wire.end, nodeIds) }
             : wire.end.kind === "junction"
               ? {
                   kind: "junction",
@@ -219,6 +219,9 @@ export function duplicatePage(
       const nextId = makeId("annotation");
       annotationIds.set(annotation.id, nextId);
       const next = { ...annotation, id: nextId };
+      if (annotation.pinAnchor) {
+        next.pinAnchor = remapAnchor(annotation.pinAnchor, nodeIds);
+      }
       if (annotation.wireId) {
         const mappedWireId = wireIds.get(annotation.wireId);
         if (mappedWireId) {
@@ -254,7 +257,7 @@ export function duplicatePage(
       )
       .filter((id): id is string => id !== undefined);
   }
-  return addPage(document, page, options?.clock ?? nowIso);
+  return page;
 }
 
 export function addJunction(

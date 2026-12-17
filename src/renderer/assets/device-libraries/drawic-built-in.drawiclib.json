@@ -3,13 +3,102 @@
   "schemaVersion": 1,
   "id": "drawic-built-in",
   "title": "Drawic Built-in Devices",
-  "revision": "afbef9d818503eb326962e0a40a298a90513a9f8f0d81fd77f57a9cb65a4f63f",
+  "revision": "edd5f82c6a7708d1fe5d26e47d7e842123a74844d2183f23ebc9babe728d618b",
   "source": {
     "collection": "Drawic Device Symbols",
     "manifestVersion": 1,
-    "entryCount": 109
+    "entryCount": 110
   },
   "devices": [
+    {
+      "id": "ac-voltage-source",
+      "variantId": "base",
+      "title": "AC Voltage Source",
+      "category": "source",
+      "keywords": [
+        "ac",
+        "ac source",
+        "vac",
+        "vsin",
+        "sin",
+        "sine",
+        "sinusoidal",
+        "alternating voltage",
+        "交流源",
+        "交流电压源",
+        "正弦波"
+      ],
+      "electrical": true,
+      "palette": true,
+      "frame": {
+        "x": -30,
+        "y": -30,
+        "width": 60,
+        "height": 60
+      },
+      "selectionBox": {
+        "x": -13,
+        "y": -22,
+        "width": 26,
+        "height": 44
+      },
+      "labelBounds": {
+        "x": -11,
+        "y": -20,
+        "width": 22,
+        "height": 40
+      },
+      "artwork": {
+        "type": "svg",
+        "viewBox": "-30 -30 60 60",
+        "body": "<g fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\">\n    <line x1=\"0\" y1=\"-20\" x2=\"0\" y2=\"-11\"/>\n    <circle cx=\"0\" cy=\"0\" r=\"11\"/>\n    <path d=\"M -7.2 0 C -6 -2 -4.8 -3.8 -3.6 -3.8 C -2.4 -3.8 -1.2 -2 0 0 C 1.2 2 2.4 3.8 3.6 3.8 C 4.8 3.8 6 2 7.2 0\" stroke-linecap=\"round\"/>\n    <line x1=\"0\" y1=\"11\" x2=\"0\" y2=\"20\"/>\n  </g>",
+        "source": "device-originals/ac-voltage-source.svg",
+        "sourceSha256": "2251bb4d576be908b02db6ae66c5bd68aadc99de313cf201df0ff1d82e0ed999"
+      },
+      "pins": [
+        {
+          "id": "+",
+          "key": "+",
+          "name": "+",
+          "role": "positive",
+          "direction": "north",
+          "side": "north",
+          "x": 0,
+          "y": -20
+        },
+        {
+          "id": "-",
+          "key": "-",
+          "name": "-",
+          "role": "negative",
+          "direction": "south",
+          "side": "south",
+          "x": 0,
+          "y": 20
+        }
+      ],
+      "labelAnchors": {
+        "reference": {
+          "x": 36,
+          "y": -3,
+          "anchor": "start"
+        },
+        "value": {
+          "x": 36,
+          "y": 12,
+          "anchor": "start"
+        }
+      },
+      "spice": {
+        "prefix": "V",
+        "defaultValue": "AC 1",
+        "supported": true
+      },
+      "metadata": {
+        "sourceCollection": "Drawic Originals",
+        "sourceRevision": null
+      }
+    },
     {
       "id": "adc",
       "variantId": "base",

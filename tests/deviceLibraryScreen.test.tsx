@@ -88,7 +88,7 @@ describe("device library manager", () => {
     onImportLibrary: vi.fn().mockResolvedValue({ canceled: true }),
     onExportLibrary: vi.fn().mockResolvedValue({ canceled: true }),
     onExportAudit: vi.fn().mockResolvedValue({ canceled: true }),
-    onRefreshEmbedded: vi.fn(() => ({ kind: "success" as const, message: "Refreshed 1 project device definition(s)." })),
+    onRefreshEmbedded: vi.fn<React.ComponentProps<typeof DeviceLibraryScreen>["onRefreshEmbedded"]>(() => ({ kind: "success" as const, message: "Refreshed 1 project device definition(s)." })),
   };
 
   function render(options: { userDirty?: boolean } = {}) {
@@ -145,12 +145,13 @@ describe("device library manager", () => {
     expect(custom.textContent).toContain("Edit");
   });
 
-  it("opens a built-in clone with editable SVG elements and preserves its source record", () => {
+  it("opens a built-in clone with editable SVG elements and preserves its source record", async () => {
     render();
     flushSync(() => (container.querySelector('[data-device-id="resistor"] button') as HTMLButtonElement).click());
     expect(container.querySelector('[aria-label="Artwork element"]')).not.toBeNull();
     expect(button(container, "Line").disabled).toBe(false);
     flushSync(() => button(container, "Save device").click());
+    await vi.waitFor(() => expect(handlers.onChangeUserLibrary).toHaveBeenCalledOnce());
     const next = handlers.onChangeUserLibrary.mock.calls[0]![0] as DeviceLibraryFile;
     const clone = next.devices.find(device => device.title === "Resistor (custom)")!;
     expect(clone.id).not.toBe("resistor");
@@ -190,6 +191,7 @@ describe("device library manager", () => {
       expect(document.body.textContent).toContain("conflicting devices"),
     );
     flushSync(() => button(document.body, "Import as copies").click());
+    expect(container.textContent).toContain("2 added · 0 replaced · 0 skipped");
     const next = handlers.onChangeUserLibrary.mock.calls[0]![0] as DeviceLibraryFile;
     expect(next.devices.map((device) => device.id).sort()).toEqual([
       "custom-a",
@@ -221,6 +223,18 @@ describe("device library manager", () => {
     expect(container.textContent).toContain("Refreshed 1 project device");
   });
 
+  it("requires confirmation of refresh impact before committing project changes", () => {
+    handlers.onRefreshEmbedded.mockReturnValueOnce({ kind: "confirm", message: "Update 3 instances on 2 pages?" });
+    render();
+    flushSync(() => button(container, "Custom").click());
+    flushSync(() => button(container, "Refresh project devices").click());
+    expect(handlers.onRefreshEmbedded).toHaveBeenCalledWith(false);
+    expect(document.body.textContent).toContain("3 instances on 2 pages");
+    flushSync(() => button(document.body, "Update devices").click());
+    expect(handlers.onRefreshEmbedded).toHaveBeenLastCalledWith(true);
+    expect(container.textContent).toContain("Refreshed 1 project device");
+  });
+
   it("confirms before discarding unsaved library changes", () => {
     render({ userDirty: true });
     flushSync(() =>
@@ -245,14 +259,16 @@ describe("device library manager", () => {
     expect(container.textContent).toContain("Pick a tool and drag to draw");
   });
 
-  it("saves a device draft without leaving the editor", () => {
+  it("writes a single device to disk without leaving the editor", async () => {
     render();
     flushSync(() => button(container, "Custom").click());
     flushSync(() => button(container, "Edit").click());
     flushSync(() => button(container, "Save device").click());
+    await vi.waitFor(() => expect(handlers.onChangeUserLibrary).toHaveBeenCalledOnce());
     expect(handlers.onChangeUserLibrary).toHaveBeenCalledTimes(1);
     expect(container.querySelector(".device-editor")).not.toBeNull();
-    expect(container.textContent).toContain("Saved to library draft");
+    expect(handlers.onSaveUserLibrary).toHaveBeenCalledWith(handlers.onChangeUserLibrary.mock.calls[0]![0]);
+    await vi.waitFor(() => expect(button(container, "Device library").disabled).toBe(false));
     flushSync(() => button(container, "Device library").click());
     expect(container.querySelector(".device-editor")).toBeNull();
     expect(container.querySelector('[aria-label="Custom library"]')).not.toBeNull();

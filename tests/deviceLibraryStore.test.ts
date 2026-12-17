@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { readFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -15,6 +15,7 @@ import {
   normalizeDeviceLibraryText,
   saveUserDeviceLibrary,
   userDeviceLibraryPath,
+  userLibrarySession,
 } from "../src/main/deviceLibraryStore";
 
 function record(body: string): DeviceLibraryRecord {
@@ -111,6 +112,24 @@ describe("user device library storage", () => {
     expect(loaded).toBe(normalizeDeviceLibraryText(libraryText()));
   });
 
+  it("refuses to overwrite a failed read or an external edit, then allows retry", async () => {
+    const path = join(directory, "library.json");
+    const session = userLibrarySession(path);
+    await writeFile(path, "{");
+    await expect(session.load()).rejects.toThrow(/valid JSON/);
+    await expect(session.save(libraryText())).rejects.toThrow(/Load/);
+    expect(await readFile(path, "utf8")).toBe("{");
+    await writeFile(path, libraryText());
+    await session.load();
+    const external = libraryText("<circle/>");
+    await writeFile(path, external);
+    await expect(session.save(libraryText())).rejects.toThrow(/changed on disk/);
+    expect(await readFile(path, "utf8")).toBe(external);
+    await session.load();
+    await session.save(libraryText());
+    expect(await session.load()).toBe(normalizeDeviceLibraryText(libraryText()));
+  });
+
   it("imports a library file and rejects directories", async () => {
     const file = join(directory, "shared.drawiclib.json");
     await writeFile(file, libraryText(), "utf8");
@@ -120,6 +139,7 @@ describe("user device library storage", () => {
 
     const folder = join(directory, "folder");
     await mkdir(folder);
+    await expect(userLibrarySession(folder).load()).rejects.toThrow(/not a regular file/i);
     await expect(importDeviceLibraryFile(folder)).rejects.toThrow(
       /not a regular file/i,
     );

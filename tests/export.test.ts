@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildSchematicSvg } from "../src/core/export/svg";
 import { buildBitmapPdf } from "../src/core/export/pdf";
+import { DEFAULT_SERIF_FONT_STACK } from "../src/core/labels";
 import { createEmptyPage } from "../src/core/model";
 import { addTestJunction, addTestNet, addTestWire, testLibrary, twoPinSymbol } from "./fixtures";
 
@@ -242,8 +243,52 @@ describe("export formats", () => {
     );
   });
 
-  it("keeps the lighter bold weight for drawing shape labels", () => {
-    const page = createEmptyPage("Shape label weight");
+  it("starts a fresh baseline for every line after a script run", () => {
+    const page = createEmptyPage("Scripts");
+    const richText = [
+      { text: "C", bold: false, italic: false, script: "normal" },
+      { text: "1\n", bold: false, italic: false, script: "subscript" },
+      { text: "VIN", bold: false, italic: false, script: "normal" },
+    ] as const;
+    page.annotations.push({
+      id: "annotation", kind: "text", text: "C1\nVIN", size: 20, x: 100, y: 60,
+      richText: [...richText],
+    });
+    page.shapes.push({
+      id: "shape", kind: "ellipse", text: "C1\nVIN", textSize: 20,
+      x: 0, y: 100, width: 200, height: 130, rotation: 0, fill: "#ffffff",
+      stroke: "#34434c", richText: [...richText],
+    });
+    const svg = buildSchematicSvg(page, testLibrary);
+    const doc = new DOMParser().parseFromString(svg, "image/svg+xml");
+    const baselines = (selector: string) =>
+      [...doc.querySelectorAll(selector)].map(line => Number(line.getAttribute("y")));
+    expect(baselines(".annotation > tspan")).toEqual([60, 84]);
+    expect(baselines("text[dominant-baseline] > tspan")).toEqual([152.5, 177.5]);
+  });
+
+  it("uses the same document family and rich text styling for all diagram text", () => {
+    const page = createEmptyPage("Diagram typography");
+    page.nodes.push({
+      id: "r1",
+      symbolId: twoPinSymbol.id,
+      reference: "R1",
+      value: "5 kΩ",
+      x: 100,
+      y: 100,
+      rotation: 0,
+      mirrored: false,
+      labelLayout: {
+        value: {
+          offset: { x: 0, y: 0 }, hidden: false, color: "#506070",
+          fontStyle: "italic", fontWeight: 700, fontSizeScale: 1.2,
+        },
+      },
+    });
+    page.annotations.push(
+      { id: "vin", kind: "net", x: 40, y: 60, text: "VIN", size: 14 },
+      { id: "title", kind: "text", x: 40, y: 90, text: "增益", size: 20 },
+    );
     page.shapes.push({
       id: "rect_label",
       kind: "rectangle",
@@ -258,10 +303,25 @@ describe("export formats", () => {
       textSize: 14,
       textBold: true,
     });
-    const svg = buildSchematicSvg(page, testLibrary);
-    expect(svg).toContain(
-      'font-weight="600" font-style="normal" font-size="14">Label</tspan>',
-    );
+    page.shapes.push({
+      ...page.shapes[0]!, id: "note", kind: "note", x: 280, text: "Title\nBody",
+    });
+    const svg = buildSchematicSvg(page, testLibrary, {
+      typography: { family: "serif", scale: 1.2 },
+    });
+    const document = new DOMParser().parseFromString(svg, "image/svg+xml");
+    const labels = [...document.querySelectorAll("text")];
+    expect(labels).toHaveLength(6);
+    for (const label of labels) {
+      expect(label.getAttribute("font-family")).toBe(DEFAULT_SERIF_FONT_STACK);
+    }
+    const value = document.querySelector(".component-value")!;
+    expect(value.getAttribute("font-size")).toBe("18");
+    expect(value.getAttribute("fill")).toBe("#506070");
+    expect(value.querySelector("tspan")?.getAttribute("font-weight")).toBe("700");
+    expect(value.querySelector("tspan")?.getAttribute("font-style")).toBe("italic");
+    expect(document.querySelector(".annotation-text")?.getAttribute("font-size")).toBe("20");
+    expect(svg).toContain('font-weight="700" font-style="normal" font-size="14">Label</tspan>');
   });
 
   it("exports objects in the stored stacking order", () => {

@@ -1,3 +1,4 @@
+import React from "react";
 import { Button, IconButton } from "../ui";
 import type { Diagnostic } from "../../core/model";
 import { Icon } from "./Icons";
@@ -5,7 +6,7 @@ import { Icon } from "./Icons";
 interface ErcPanelProps {
   diagnostics: Diagnostic[];
   onClose: () => void;
-  onSelectItem: (itemId: string) => void;
+  onSelectItem: (diagnostic: Diagnostic) => void;
 }
 
 export function ErcPanel({ diagnostics, onClose, onSelectItem }: ErcPanelProps) {
@@ -15,31 +16,25 @@ export function ErcPanel({ diagnostics, onClose, onSelectItem }: ErcPanelProps) 
     <section className="erc-panel" aria-label="Electrical rules check results">
       <header>
         <div>
-          <span className="eyebrow">Electrical rules</span>
           <h2>{diagnostics.length === 0 ? "No issues found" : `${errors} errors · ${warnings} warnings`}</h2>
         </div>
         <IconButton variant="ghost" className="icon-button" type="button" onClick={onClose} aria-label="Close ERC results">
           <Icon name="close" />
         </IconButton>
       </header>
-      {diagnostics.length === 0 ? (
-        <p className="erc-empty">
-          <Icon name="check" /> The active page passes the basic Drawic 0.2 checks.
-        </p>
-      ) : (
+      {diagnostics.length > 0 && (
         <ul>
           {diagnostics.map((diagnostic, index) => (
-            <li key={`${diagnostic.code}_${diagnostic.itemId ?? index}`}>
+            <li key={`${diagnostic.code}_${diagnostic.itemId}_${index}`}>
               <Button
-                type="button"
-                onClick={() => diagnostic.itemId && onSelectItem(diagnostic.itemId)}
+                type="button" variant="ghost"
+                onClick={() => onSelectItem(diagnostic)}
                 disabled={!diagnostic.itemId}
               >
                 <span className={`severity severity-${diagnostic.severity}`}>
                   {diagnostic.severity === "error" ? "ERROR" : "WARN"}
                 </span>
                 <span>{diagnostic.message}</span>
-                <code>{diagnostic.code}</code>
               </Button>
             </li>
           ))}

@@ -1,6 +1,6 @@
 import React from "react";
 import { flushSync } from "react-dom";
-import { createRoot } from "react-dom/client";
+import { createThemedRoot as createRoot } from "./themedRoot";
 import { describe, expect, it, vi } from "vitest";
 import {
   ConsolePanel,
@@ -59,6 +59,12 @@ describe("editor console", () => {
         onNew={noop}
         onOpen={noop}
         onSave={noop}
+        onSaveAs={noop}
+        onImport={noop}
+        libraryVisible
+        propertiesVisible={false}
+        onToggleLibrary={noop}
+        onToggleProperties={noop}
         onTool={noop}
         onUndo={noop}
         onRedo={noop}

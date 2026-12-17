@@ -3,6 +3,7 @@ import {
   nodePinPosition,
   pointOnSegment,
   pointsEqual,
+  roundToGrid,
   simplifyOrthogonalPath,
 } from "./geometry";
 import type {
@@ -20,6 +21,7 @@ import {
   allJunctions,
   allWires,
   endpointAnchor,
+  pinEndpoint,
   findJunction,
   findWire,
   type LocatedJunction,
@@ -504,12 +506,26 @@ export function pointAtPathRatio(points: readonly Point[], ratio: number): Point
   return samplePathAtRatio(points, ratio).point;
 }
 
-function moveAttachedAnnotations(
+export function moveAttachedAnnotations(
   source: DrawingPage,
   target: DrawingPage,
   library: readonly SymbolDefinition[],
+  nodeIds: ReadonlySet<string>,
+  sourceLibrary: readonly SymbolDefinition[] = library,
 ): DrawingPage["annotations"] {
   return target.annotations.map((annotation) => {
+    if (annotation.pinAnchor) {
+      if (!nodeIds.has(annotation.pinAnchor.deviceId)) return annotation;
+      const endpoint = pinEndpoint(annotation.pinAnchor);
+      const before = resolveEndpoint(source, sourceLibrary, endpoint);
+      const after = resolveEndpoint(target, library, endpoint);
+      if (!before || !after || pointsEqual(before, after)) return annotation;
+      return {
+        ...annotation,
+        x: after.x + (annotation.x - before.x),
+        y: after.y + (annotation.y - before.y),
+      };
+    }
     if (!annotation.wireId) {
       return annotation;
     }
@@ -518,7 +534,7 @@ function moveAttachedAnnotations(
     if (!sourceWire || !targetWire) {
       return annotation;
     }
-    const sourcePoints = resolveWirePoints(source, library, sourceWire);
+    const sourcePoints = resolveWirePoints(source, sourceLibrary, sourceWire);
     const targetPoints = resolveWirePoints(target, library, targetWire);
     if (!sourcePoints || !targetPoints) {
       return annotation;
@@ -622,7 +638,7 @@ export function planNodeMove(
   };
   return {
     ...planned,
-    annotations: moveAttachedAnnotations(page, planned, library),
+    annotations: moveAttachedAnnotations(page, planned, library, nodeIds),
   };
 }
 
@@ -819,7 +835,7 @@ export function planNodeRotation(
   };
   return {
     ...planned,
-    annotations: moveAttachedAnnotations(page, planned, library),
+    annotations: moveAttachedAnnotations(page, planned, library, nodeIds),
   };
 }
 
@@ -888,7 +904,7 @@ export function planNodeMirror(
   };
   return {
     ...planned,
-    annotations: moveAttachedAnnotations(page, planned, library),
+    annotations: moveAttachedAnnotations(page, planned, library, nodeIds),
   };
 }
 
@@ -957,7 +973,7 @@ export function planNodeMirrorVertical(
   };
   return {
     ...planned,
-    annotations: moveAttachedAnnotations(page, planned, library),
+    annotations: moveAttachedAnnotations(page, planned, library, nodeIds),
   };
 }
 
@@ -976,4 +992,51 @@ export function pathInkBounds(points: readonly Point[]): {
     maxX: Math.max(...points.map((point) => point.x)),
     maxY: Math.max(...points.map((point) => point.y)),
   };
+}
+
+export function dragSegment(wire: Wire, segmentIndex: number, delta: Point): Point[] {
+  const points = wire.points.map((point) => ({ ...point }));
+  const start = points[segmentIndex];
+  const end = points[segmentIndex + 1];
+  if (!start || !end) {
+    return points;
+  }
+  const startAnchored = segmentIndex === 0 && wire.start.kind !== "open";
+  const endAnchored =
+    segmentIndex === wire.points.length - 2 && wire.end.kind !== "open";
+  if (start.y === end.y) {
+    const y = roundToGrid(start.y + delta.y);
+    if (startAnchored && endAnchored) {
+      points.splice(segmentIndex + 1, 0, { x: start.x, y }, { x: end.x, y });
+    } else if (startAnchored) {
+      end.y = y;
+      points.splice(segmentIndex + 1, 0, { x: start.x, y });
+    } else if (endAnchored) {
+      start.y = y;
+      points.splice(segmentIndex + 1, 0, { x: end.x, y });
+    } else {
+      start.y = y;
+      end.y = y;
+    }
+  } else if (start.x === end.x) {
+    const x = roundToGrid(start.x + delta.x);
+    if (startAnchored && endAnchored) {
+      points.splice(segmentIndex + 1, 0, { x, y: start.y }, { x, y: end.y });
+    } else if (startAnchored) {
+      end.x = x;
+      points.splice(segmentIndex + 1, 0, { x, y: start.y });
+    } else if (endAnchored) {
+      start.x = x;
+      points.splice(segmentIndex + 1, 0, { x, y: end.y });
+    } else {
+      start.x = x;
+      end.x = x;
+    }
+  }
+  return points.filter((point, index) => {
+    if (index === 0) {
+      return true;
+    }
+    return !pointsEqual(points[index - 1]!, point, 0.01);
+  });
 }

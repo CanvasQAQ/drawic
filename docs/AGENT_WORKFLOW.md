@@ -9,16 +9,33 @@ to this document.
 
 Drawic is a local-first desktop editor for schematic and free-form drawing. It
 uses independent pages and a single-file device library. The current source
-version is authoritative in `package.json`.
+version is authoritative in `package.json`. The 0.4.0 development preview
+described here is unreleased. Use the source build for UI checks.
 
-Implemented:
+The **Devices** palette opens by default. **Properties** and **Log** start
+closed. The title bar contains **File**, drawing tools and **Export**. Page tabs,
+ERC, Log and view controls share the bottom bar. With Properties closed, the
+canvas offers quick edits for the selected device value or network name and a
+**Duplicate** action for multiple objects.
+
+The circuit clipboard belongs to the open document. Use `Ctrl/Cmd+C` and
+`Ctrl/Cmd+V` on the canvas to transfer a selection between pages. A wire's
+**Select net** command includes its physical branches. Right-click empty
+space for **Paste**. Click to commit the preview, or press `Esc` to cancel.
+Reject placements that introduce unintended pin contacts. Text fields retain
+the system clipboard. Keep `C` and **Duplicate** independent of clipboard
+contents. See [ADR 016](adr/016-pin-labels-and-circuit-copies.md) for wiring
+and naming rules.
+
+### Current capabilities
 
 - multi-page documents with page create, rename, duplicate, delete, reorder, and
   switching;
-- searchable device library with 109 primary device records and 11 alternate
-  appearances;
+- searchable device library with 110 primary device records and 11 alternate
+  appearances, recent and common devices, and category and source filters;
 - component placement, marquee selection, multi-selection, movement, deletion,
-  rotation, horizontal/vertical mirroring, duplicate mode, and Ctrl-drag copying;
+  rotation, horizontal/vertical mirroring, single-device duplicate mode,
+  Ctrl/Cmd-drag copying and independent copies of selected circuit fragments;
 - pointer-centered zoom, panning, placement previews, exact port selection, and
   port-to-port wiring;
 - shared endpoint resolution and movement plans for connected wires, including
@@ -55,14 +72,31 @@ Implemented:
 - user device libraries with an in-app artwork editor, pin placement and editing,
   library import/export, and project embedding of referenced custom devices;
 - a bottom session console for placement, file, import/export, and error logs;
-- pointer-centered wheel zoom and `F` fit-to-content;
 - project save/open, recovery, dirty-state close protection, SPICE import/export,
-  ERC, and SVG/PNG/PDF export;
+  live ERC with navigation to dangling pins, and SVG/PNG/PDF export;
 - draw.io `mxlibrary` conversion helpers for device libraries.
 
-The optional [local MCP adapter](LOCAL_AGENT.md) reads the active page and commits versioned device placement, orientation and movement, and pin connection batches to the shared editor history.
+The optional [local MCP adapter](LOCAL_AGENT.md) reads pages, selection, networks and electrical diagnostics. Versioned batches support preview, placement, properties, deletion, moves, rewiring, annotations and cross-page reuse. Commit publishes one shared history step. Only the last Agent edit at the same revision is eligible for Agent undo. Run `npm run test:agent:desktop` after building the adapter and renderer.
 
-Not yet implemented in the UI:
+### Canvas interaction checks
+
+- Press `/` to focus **Search devices**, use arrow keys and `Enter` to
+  choose a result, then place repeatedly. **Done** or `Esc` ends placement.
+- `V` selects, `W` wires and `N` draws a note. `C` duplicates a group of
+  devices or drawings, or starts the single-device copy tool.
+  `R` rotates a single-device preview. `F` fits the drawing, `G` toggles
+  the grid and `U` undoes. Text entry retains its own editing shortcuts.
+- A square targets a pin, a filled dot targets a conductor, and a hollow
+  circle indicates an open end. Segment handles belong to **Select**.
+  Changing tools or pages must clear stale placement and wiring previews.
+- **ERC** shows active-page issues. Choosing a dangling-pin warning selects
+  its device and reveals the pin. The quick **Wire** action starts a route
+  from that exact terminal.
+- **File → Import SPICE…** adds a new page. For a manual round trip, import
+  a basic RC network, move and rotate a device, save and reopen the project,
+  then compare the exported pin names with the source.
+
+### Current limits
 
 - importing/exporting full draw.io multi-page documents;
 - multi-object shape group editing and advanced connector routing parity with
@@ -125,7 +159,10 @@ Validate IPC sender and every request shape in the main process.
 ### Generated device library
 
 `src/renderer/assets/device-symbols/` is the approved SVG build input plus its
-integrity ledger.
+integrity ledger. Drawic-authored symbols such as `ac-voltage-source` live in
+`src/renderer/assets/device-originals/` with a separate manifest. Keep both
+input collections distinct and refresh the generated hash in `PROVENANCE.md`
+when the output changes.
 
 `src/renderer/assets/device-libraries/drawic-built-in.drawiclib.json` is the
 single generated runtime library. It contains sanitized artwork, pin metadata,
@@ -158,17 +195,22 @@ manager. Its correction export is described in
 [`DEVICE_PIN_AUDIT.md`](DEVICE_PIN_AUDIT.md). Apply reported changes to the
 source manifest and regenerate the library.
 
-The device library manager (**Export & tools → DEVICES**, the palette's
-**Manage devices** action, or **Tools → Manage Device Library**) has two tabs:
-Browse and Custom. Browse previews each pin and its audited direction. The Custom tab opens an in-app editor for line,
-polyline, rectangle, circle, ellipse, arc, and text artwork, pin placement, and
-device metadata. It persists one `user.drawiclib.json` file under
-`app.getPath("userData")/device-libraries/` through narrow bridge operations.
-The editor’s **Save device to draft** updates the in-memory record; **Save library to disk** on the Custom tab persists all draft changes. The pin index selects an individual pin for editing.
-Custom devices can be imported and exported as a library file, and referenced
-non-built-in devices are embedded in project files on save. A normal project
-save preserves an existing embedded record; only **Refresh project devices**
-replaces it from the user library. See
+Open **Devices → Manage devices** or **Tools → Manage Device Library**.
+**Browse → Clone** opens a new editable copy. **Custom** supports creation,
+editing, duplication, placement, deletion, import and export of selected
+records or the entire library. Test both new artwork and editing a copied SVG
+with additional primitives and pins.
+
+The main process owns `app.getPath("userData")/device-libraries/user.drawiclib.json`.
+**Save device** replaces one record in the last saved library and leaves
+unrelated draft changes pending. **Place** starts placement from the saved
+record. **Save library to disk** persists all outstanding library edits.
+Failed reads and unexpected disk changes must block writes. Keep edits
+available after a failed save.
+
+Normal project saves preserve embedded records. Only **Refresh project
+devices** replaces an existing snapshot from the user library. Check every
+wire and pin-attached net label before publishing the update. See
 [`DEVICE_LIBRARY_PLAN.md`](DEVICE_LIBRARY_PLAN.md) and
 [ADR 014](adr/014-user-device-libraries.md).
 
@@ -283,6 +325,17 @@ preview/commit behavior are defined in
 [`WIRE_INTERACTION_MODEL.md`](WIRE_INTERACTION_MODEL.md), ADR 007, and ADR 008.
 ADR 008 defines explicit junction, crossing-hop, and net-name semantics.
 
+[ADR 016](adr/016-pin-labels-and-circuit-copies.md) covers two editing cases.
+New SPICE imports use the optional schema 4 net label `pinAnchor` containing
+`deviceId` and `pinId`. Position changes preserve the electrical binding.
+Legacy labels keep their existing attachment rules. **Duplicate** keeps
+internal wiring, prunes external branches, normalizes junctions and allocates
+fresh references and network names. **Copy** also keeps explicitly selected
+wires and opens ends that would reference unselected devices. **Paste**
+preserves available references and names on the destination page and leaves
+SPICE ground `0` intact. Each placement takes one undo step. Duplicating an
+entire page retains its names.
+
 ## 4. Device library rules
 
 Each device record is self-contained. Keep all devices in library files; do not
@@ -330,14 +383,20 @@ six default three-terminal MOS symbols and six four-terminal `--base`
 alternates. Alternate appearances are separate stable symbol IDs and may be
 selected from the device library when eligible.
 
-User-created devices use the same record shape and live in the managed user
-library. A record may carry `artwork.shapes` (library schema version 2) made of
-line, polyline, rectangle, circle, ellipse, arc, and text primitives; the parser
-regenerates `artwork.body` from those shapes and still accepts schema version 1
-records without a shape source. Built-in records remain generated and have no
-editable shape source. Referenced custom devices are embedded in project files
-on save and resolve ahead of the local user library and behind the built-in
-library.
+User-created devices use the same record shape. The schema 2 parser combines
+the sanitized SVG in `artwork.baseBody` with optional `artwork.shapes` to
+regenerate `artwork.body`. It also accepts schema 1 records without editable
+shapes. Keep cloned SVG artwork intact when adding or deleting primitives.
+The optional `templateId` carries the original family through successive
+clones for label placement and SPICE terminal mapping. It does not group a
+clone under the original palette variant.
+
+Each pin's `id` and electrical `key` must be unique within its record. Store
+coordinates relative to the frame center. New primitive geometry snaps to
+one unit, and new or changed pin coordinates snap to ten units. Preserve
+unchanged coordinates on imported pins, even when off-grid. Existing
+projects with legacy pin collisions remain readable. Never renumber their
+terminals implicitly.
 
 ## 5. Parallel agent ownership
 
@@ -444,6 +503,8 @@ Windows x64, macOS x64/arm64, and Linux x64 packages plus `SHA256SUMS.txt` and
 ## 8. Test placement
 
 - parser/model/page operations: `tests/project.test.ts`, `tests/editor.test.ts`
+- circuit duplication, clipboard extraction and boundary cases in `tests/duplicateSelection.test.ts`
+- paste previews, native clipboard events and history in `tests/appPreviewHistory.test.tsx`
 - undo/redo: `tests/history.test.ts`
 - connectivity: `tests/connectivity.test.ts`
 - ERC: `tests/erc.test.ts`

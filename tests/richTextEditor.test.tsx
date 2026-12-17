@@ -18,6 +18,7 @@ import {
   type RichTextEditorHandle,
 } from "../src/renderer/components/RichTextEditor";
 import type { RichTextRun } from "../src/core/model";
+import { SUBSCRIPT_BASELINE_DROP, SUBSCRIPT_SCALE } from "../src/core/labels";
 
 // jsdom does not implement layout geometry; Lexical reads caret rects when it
 // scrolls a programmatic selection into view (e.g. autoFocus). The editor logic
@@ -119,6 +120,29 @@ function run(
 }
 
 describe("RichTextEditor", () => {
+  it("carries SVG script metrics and independent run styling into the editor", () => {
+    const { container, root } = mount(
+      <RichTextEditor
+        ariaLabel="Script styles"
+        initialRuns={[
+          run("A", { script: "subscript", fontSizeScale: 0.8, italic: true }),
+          run("B", { script: "superscript", bold: true }),
+        ]}
+        onFinish={() => undefined}
+      />,
+    );
+    const content = queryContent(container);
+    expect(content.style.getPropertyValue("--diagram-script-scale")).toBe(String(SUBSCRIPT_SCALE));
+    expect(content.style.getPropertyValue("--diagram-script-drop")).toBe(
+      `${SUBSCRIPT_BASELINE_DROP / SUBSCRIPT_SCALE}em`,
+    );
+    expect(content.querySelector("sub")?.style.getPropertyValue("--drawic-font-size-scale")).toBe("0.8");
+    expect(content.querySelector("sub .rich-text-italic")?.textContent).toBe("A");
+    expect(content.querySelector("sup .rich-text-bold")?.textContent).toBe("B");
+    root.unmount();
+    container.remove();
+  });
+
   it("renders seeded bold, italic, subscript, and superscript runs", () => {
     const { container, root } = mount(
       <RichTextEditor

@@ -1,17 +1,7 @@
 import React, { type SVGProps } from "react";
-import {
-  SUBSCRIPT_BASELINE_DROP,
-  SUBSCRIPT_HORIZONTAL_GAP,
-  SUBSCRIPT_SCALE,
-  effectiveNameFontSize,
-  effectiveValueFontSize,
-  fontStack,
-  parseReferenceAppearance,
-} from "../../core/labels";
-import {
-  richTextRunMetrics,
-  richTextRunsForReference,
-} from "../../core/richText";
+import { componentLabelStyle } from "../../core/labels";
+import { componentLabelRuns } from "../../core/richText";
+import { RichTextTspans } from "./RichTextTspans";
 import type {
   DocumentTypography,
   LabelTextAnchor,
@@ -39,31 +29,7 @@ export function ComponentTextLabel({
   typography,
   ...props
 }: ComponentTextLabelProps) {
-  const fontSize =
-    kind === "reference"
-      ? effectiveNameFontSize(layout, typography)
-      : effectiveValueFontSize(layout, typography);
-  const customTextStyle =
-    kind === "reference" &&
-    (layout?.fontStyle !== undefined ||
-      layout?.fontWeight !== undefined ||
-      layout?.script !== undefined);
-  const segments = customTextStyle
-    ? [{ text, role: "plain" as const }]
-    : kind === "reference"
-      ? parseReferenceAppearance(text)
-      : [{ text, role: "plain" as const }];
-  const customScriptShift =
-    layout?.script === "superscript"
-      ? -SUBSCRIPT_BASELINE_DROP * fontSize
-      : layout?.script === "subscript"
-        ? SUBSCRIPT_BASELINE_DROP * fontSize
-        : 0;
-  const richRuns =
-    kind === "reference" && layout?.richText
-      ? richTextRunsForReference(text, layout.richText)
-      : null;
-  let richBaselineOffset = 0;
+  const { fontFamily, fontSize, color } = componentLabelStyle(kind, layout, typography);
 
   return (
     <text
@@ -72,66 +38,14 @@ export function ComponentTextLabel({
       x={point.x}
       y={point.y}
       textAnchor={anchor}
-      fontFamily={fontStack(typography)}
+      fontFamily={fontFamily}
       fontSize={fontSize}
-      fontWeight={layout?.fontWeight ?? (customTextStyle ? 700 : undefined)}
-      fontStyle={layout?.fontStyle ?? (customTextStyle ? "italic" : undefined)}
       style={{ fontSynthesis: "style weight", ...props.style }}
-      fill={
-        layout?.color ??
-        (kind === "reference" ? "#19333e" : "#586970")
-      }
+      fill={color}
       data-label-kind={kind}
       data-label-placement={layout?.placement ?? "legacy"}
     >
-      {richRuns
-        ? richRuns.map((run, index) => {
-            const metrics = richTextRunMetrics(run, fontSize);
-            const dy = metrics.dy - richBaselineOffset;
-            richBaselineOffset = metrics.dy;
-            return (
-              <tspan
-                key={`run-${index}`}
-                data-rich-role={
-                  run.script === "normal"
-                    ? index === 0
-                      ? "base"
-                      : "plain"
-                    : run.script
-                }
-                fontWeight={run.bold ? 700 : 400}
-                fontStyle={run.italic ? "italic" : "normal"}
-                fontSize={metrics.fontSize}
-                dx={metrics.dx || undefined}
-                dy={dy || undefined}
-                fill={run.color}
-              >
-                {run.text}
-              </tspan>
-            );
-          })
-        : segments.map((segment, index) => {
-        const isSubscript = segment.role === "subscript";
-        return (
-          <tspan
-            key={`${segment.role}-${index}`}
-            data-rich-role={segment.role}
-            fontWeight={layout?.fontWeight ?? (isSubscript || segment.role === "base" ? 700 : 400)}
-            fontStyle={layout?.fontStyle ?? (isSubscript ? "normal" : segment.role === "base" ? "italic" : "normal")}
-            fontSize={isSubscript ? fontSize * SUBSCRIPT_SCALE : fontSize}
-            dx={isSubscript ? fontSize * SUBSCRIPT_HORIZONTAL_GAP : undefined}
-            dy={
-              isSubscript
-                ? fontSize * SUBSCRIPT_BASELINE_DROP
-                : customTextStyle && customScriptShift !== 0
-                  ? customScriptShift
-                  : undefined
-            }
-          >
-            {segment.text}
-          </tspan>
-        );
-          })}
+      <RichTextTspans runs={componentLabelRuns(kind, text, layout)} baseFontSize={fontSize} />
     </text>
   );
 }

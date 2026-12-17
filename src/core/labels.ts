@@ -68,6 +68,7 @@ const twoTerminalOrSourceIds = new Set([
   "variable-inductor",
   "battery",
   "voltage-source",
+  "ac-voltage-source",
   "pulse-voltage-source",
   "current-source",
   "vccs",
@@ -171,7 +172,7 @@ export function defaultLabelSide(
   symbol: SymbolDefinition,
   page: DrawingPage,
 ): LabelSide {
-  const id = symbol.variantOf ?? symbol.id;
+  const id = symbol.templateId ?? symbol.variantOf ?? symbol.id;
   let local: LabelSide;
   if (id === "port" || symbol.category === "interface") {
     local = portAwaySide(node, symbol, page);
@@ -222,6 +223,21 @@ export function effectiveValueFontSize(
     typography.scale *
     (layout?.fontSizeScale ?? 1)
   );
+}
+
+export function componentLabelStyle(
+  kind: NodeLabelKind,
+  layout?: NodeLabelLayout,
+  typography?: DocumentTypography,
+) {
+  const reference = kind === "reference";
+  return {
+    fontFamily: fontStack(typography),
+    fontSize: reference
+      ? effectiveNameFontSize(layout, typography)
+      : effectiveValueFontSize(layout, typography),
+    color: layout?.color ?? (reference ? "#19333e" : "#586970"),
+  };
 }
 
 export function parseReferenceAppearance(reference: string): ReferenceSegment[] {
@@ -345,6 +361,12 @@ function groupPositions(
   if (!showReference && !showValue) {
     return {};
   }
+  // Leave space below the index even when the value has its own scale.
+  const lineStep = Math.max(
+    nameSize * DEFAULT_LINE_HEIGHT,
+    nameSize * SUBSCRIPT_SCALE * SUBSCRIPT_BASELINE_DROP +
+      valueSize * NAME_CAP_HEIGHT_RATIO + Math.max(nameSize, valueSize) * 0.2,
+  );
   if (side === "north") {
     return {
       value: slot,
@@ -352,7 +374,7 @@ function groupPositions(
         ...slot,
         point: {
           x: slot.point.x,
-          y: slot.point.y - nameSize * DEFAULT_LINE_HEIGHT,
+          y: slot.point.y - lineStep,
         },
       },
     };
@@ -363,7 +385,7 @@ function groupPositions(
       ...slot,
       point: {
         x: slot.point.x,
-        y: slot.point.y + nameSize * DEFAULT_LINE_HEIGHT,
+        y: slot.point.y + lineStep,
       },
     },
   };

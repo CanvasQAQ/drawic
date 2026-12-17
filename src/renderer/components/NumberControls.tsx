@@ -137,6 +137,7 @@ export function NumberStepperField({
       <div className="number-stepper">
         <Button
           type="button"
+          variant="ghost"
           className="number-stepper-button"
           aria-label={`Decrease ${label}`}
           title={`Decrease ${label}`}
@@ -175,6 +176,7 @@ export function NumberStepperField({
         />
         <Button
           type="button"
+          variant="ghost"
           className="number-stepper-button"
           aria-label={`Increase ${label}`}
           title={`Increase ${label}`}

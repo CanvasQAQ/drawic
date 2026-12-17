@@ -44,6 +44,7 @@ import {
   type WireEndpoint,
 } from "./model";
 import { defaultDeviceValue, suggestedReference } from "./library";
+import { defaultReferenceLayout, withComponentReference } from "./richText";
 import { richTextRunsEqual, runsToPlainText } from "./textRuns";
 import {
   prunePaintOrder,
@@ -376,6 +377,9 @@ export function addComponent(
           library: request.library ?? [request.symbol],
         },
       );
+      if (labelLayout.reference) {
+        labelLayout.reference = defaultReferenceLayout(labelLayout.reference, reference);
+      }
       if (component.value.trim() && request.showValue !== true) {
         labelLayout.value = {
           ...layoutNodeLabels(component, request.symbol, page, {
@@ -432,9 +436,8 @@ export function duplicateNode(
       );
       const moved = translateNodeLabelLayouts(
         {
-          ...source,
+          ...withComponentReference(source, reference),
           id: newNodeId,
-          reference,
           x: source.x + delta.x,
           y: source.y + delta.y,
           ...(rotation === undefined ? {} : { rotation }),
@@ -453,114 +456,7 @@ export function duplicateNode(
   );
 }
 
-/** Offset applied to copies created from the canvas context menu. */
-const DUPLICATE_OFFSET: Point = { x: 14, y: 14 };
-
-/**
- * Copies every selected component, shape, or text annotation once, offset a
- * little, and stacks each copy above its source. Wires, junctions, and net
- * labels are skipped because a copy has no meaningful electrical identity.
- */
-export function duplicateSelection(
-  document: DrawicDocument,
-  pageId: string,
-  selection: readonly SelectionRef[],
-  library: readonly SymbolDefinition[],
-  now = new Date().toISOString(),
-): { document: DrawicDocument; selection: SelectionRef[] } {
-  const created: SelectionRef[] = [];
-  const next = updatePage(
-    document,
-    pageId,
-    (page) => {
-      let working = page;
-      for (const item of selection) {
-        if (item.kind === "node") {
-          const source = page.nodes.find((node) => node.id === item.id);
-          const symbol = source
-            ? library.find((candidate) => candidate.id === source.symbolId)
-            : undefined;
-          if (!source || !symbol) {
-            continue;
-          }
-          const id = createIdentifier("node");
-          const reference = suggestedReference(
-            symbol,
-            working.nodes.map((node) => node.reference.trim()),
-          );
-          const copy = translateNodeLabelLayouts(
-            {
-              ...source,
-              id,
-              reference,
-              x: source.x + DUPLICATE_OFFSET.x,
-              y: source.y + DUPLICATE_OFFSET.y,
-            },
-            DUPLICATE_OFFSET,
-          );
-          working = withPaintEntry(
-            { ...working, nodes: [...working.nodes, copy] },
-            { kind: "node", id },
-          );
-          created.push({ kind: "node", id });
-          continue;
-        }
-        if (item.kind === "shape") {
-          const source = page.shapes.find((shape) => shape.id === item.id);
-          if (!source) {
-            continue;
-          }
-          const id = createIdentifier("shape");
-          working = withPaintEntry(
-            {
-              ...working,
-              shapes: [
-                ...working.shapes,
-                {
-                  ...source,
-                  id,
-                  x: source.x + DUPLICATE_OFFSET.x,
-                  y: source.y + DUPLICATE_OFFSET.y,
-                },
-              ],
-            },
-            { kind: "shape", id },
-          );
-          created.push({ kind: "shape", id });
-          continue;
-        }
-        if (item.kind === "annotation") {
-          const source = page.annotations.find(
-            (annotation) => annotation.id === item.id,
-          );
-          if (!source || source.kind !== "text") {
-            continue;
-          }
-          const id = createIdentifier("annotation");
-          working = withPaintEntry(
-            {
-              ...working,
-              annotations: [
-                ...working.annotations,
-                {
-                  ...source,
-                  id,
-                  x: source.x + DUPLICATE_OFFSET.x,
-                  y: source.y + DUPLICATE_OFFSET.y,
-                },
-              ],
-            },
-            { kind: "annotation", id },
-          );
-          created.push({ kind: "annotation", id });
-        }
-      }
-      return working;
-    },
-    now,
-  );
-  return { document: next, selection: created };
-}
+export { duplicateSelection } from "./duplicateSelection";
 
 export function addWire(
   document: DrawicDocument,
@@ -835,6 +731,7 @@ export function removeSelection(
         annotations: page.annotations.filter(
           (annotation) =>
             !annotationIds.has(annotation.id) &&
+            !(annotation.pinAnchor && nodeIds.has(annotation.pinAnchor.deviceId)) &&
             !(annotation.wireId && wireIds.has(annotation.wireId)) &&
             (!annotation.netId || remainingNetIds.has(annotation.netId)),
         ),
@@ -1253,7 +1150,7 @@ export function updateNode(
         return {
           ...page,
           nodes: page.nodes.map((node) =>
-            node.id === nodeId ? next : node,
+            node.id === nodeId ? { ...withComponentReference(node, next.reference), ...patch } : node,
           ),
         };
       }
@@ -1266,8 +1163,7 @@ export function updateNode(
         nodes: moved.nodes.map((node) =>
           node.id === nodeId
             ? {
-                ...node,
-                reference: next.reference,
+                ...withComponentReference(node, next.reference),
                 value: next.value,
               }
             : node,
@@ -1276,6 +1172,23 @@ export function updateNode(
     },
     now,
   );
+}
+
+// A renamed label must never keep runs spelling the previous net name.
+// Keep the original formatting on the unchanged prefix and let the last
+// styled run cover any added characters.
+function renamedNetLabel(label: Annotation, text: string): Annotation {
+  if (label.text === text) return label;
+  if (!label.richText?.length) return { ...label, text };
+  const characters = Array.from(text);
+  let start = 0;
+  const richText = label.richText.flatMap((run, index, runs) => {
+    const end = index === runs.length - 1 ? characters.length : start + Array.from(run.text).length;
+    const part = characters.slice(start, end).join("");
+    start = end;
+    return part ? [{ ...run, text: part }] : [];
+  });
+  return { ...label, text, richText };
 }
 
 export function updateAnnotation(
@@ -1308,7 +1221,10 @@ export function updateAnnotation(
       if (!target) {
         return page;
       }
-      let next = { ...target, ...patch };
+      const base = target.kind === "net" && patch.text !== undefined && patch.richText === undefined
+        ? renamedNetLabel(target, patch.text) : target;
+      let next = { ...base, ...patch };
+      if (next.kind !== "net") delete next.pinAnchor;
       if (
         patch.text !== undefined &&
         patch.richText === undefined &&
@@ -1353,7 +1269,7 @@ export function updateAnnotation(
                 next.netId &&
                 annotation.kind === "net" &&
                 annotation.netId === next.netId
-              ? { ...annotation, text: next.text }
+              ? renamedNetLabel(annotation, next.text)
               : annotation,
         ),
       });
@@ -1446,8 +1362,10 @@ export function updateNodeLabel(
 export function updateDocumentTypography(
   document: DrawicDocument,
   patch: Partial<DocumentTypography>,
-  now = new Date().toISOString(),
+  libraryOrTimestamp?: LibraryOrTimestamp,
+  timestamp?: string,
 ): DrawicDocument {
+  const { library, now } = resolveLibraryAndTimestamp(libraryOrTimestamp, timestamp);
   const current = document.typography ?? {
     family: "sans" as const,
     scale: 1,
@@ -1466,7 +1384,10 @@ export function updateDocumentTypography(
   if (next.family === current.family && next.scale === current.scale) {
     return document;
   }
-  return touchDocument({ ...document, typography: next }, now);
+  const pages = library && next.scale !== current.scale
+    ? document.pages.map(page => reflowDefaultNodeLabels(page, library, next))
+    : document.pages;
+  return touchDocument({ ...document, pages, typography: next }, now);
 }
 
 export function updateNodeReferenceLabel(
@@ -1547,7 +1468,9 @@ export function resetNodeLabelStyle(
                 ...node,
                 labelLayout: {
                   ...node.labelLayout,
-                  [label]: base,
+                  [label]: label === "reference"
+                    ? defaultReferenceLayout(base, node.reference)
+                    : base,
                 },
               }
             : node,
@@ -1785,7 +1708,7 @@ export function updateNetNameForWire(
         annotations: page.annotations.map((annotation) =>
           annotation.kind === "net" &&
           annotation.netId === located.net.id
-            ? { ...annotation, text: nextName }
+            ? renamedNetLabel(annotation, nextName)
             : annotation,
         ),
       });
@@ -1865,7 +1788,7 @@ export function renameNet(
         (annotationIdSet.has(annotation.id) ||
           (annotation.netId && netIds.has(annotation.netId))) &&
         annotation.kind === "net"
-          ? { ...annotation, text: clean }
+          ? renamedNetLabel(annotation, clean)
           : annotation,
       ),
     }),

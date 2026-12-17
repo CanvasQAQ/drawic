@@ -1,19 +1,20 @@
 import React, { useMemo, useRef, useState } from "react";
+import { effectiveNameFontSize, NAME_BASE_FONT_SIZE } from "../../core/labels";
 import {
+  componentLabelRuns,
   referenceFromRichTextRuns,
-  richTextRunsForReference,
 } from "../../core/richText";
 import type {
   DocumentTypography,
+  NodeLabelLayout,
   RichTextRun,
 } from "../../core/model";
-import { NAME_BASE_FONT_SIZE } from "../../core/labels";
 import { ComponentTextLabel } from "./ComponentTextLabel";
 import { RichTextEditor } from "./RichTextEditor";
 
 interface RichLabelEditorProps {
   reference: string;
-  storedRuns?: readonly RichTextRun[] | undefined;
+  layout?: NodeLabelLayout | undefined;
   typography?: DocumentTypography | undefined;
   /** Applies each keystroke so the canvas tracks the Name while typing. */
   onChange?: ((reference: string, runs: RichTextRun[]) => void) | undefined;
@@ -24,7 +25,7 @@ interface RichLabelEditorProps {
 
 export function RichLabelEditor({
   reference,
-  storedRuns,
+  layout,
   typography,
   onChange,
   onCommit,
@@ -32,14 +33,24 @@ export function RichLabelEditor({
   onPreviewEnd,
 }: RichLabelEditorProps) {
   const initialRuns = useMemo(
-    () => richTextRunsForReference(reference, storedRuns),
-    [reference, storedRuns],
+    () => componentLabelRuns("reference", reference, layout),
+    [reference, layout],
   );
-  const [draftRuns, setDraftRuns] = useState<RichTextRun[]>(initialRuns);
+  // A live preview echoes our own edits through props. Keep Lexical mounted
+  // during that round trip, but reseed it after an external rename or undo.
+  const [edit, setEdit] = useState<{ seed: RichTextRun[]; draft: RichTextRun[] } | null>(null);
+  const seed = edit?.seed ?? initialRuns;
+  const draftRuns = edit?.draft ?? initialRuns;
   const previewing = useRef(false);
+  const previewText = referenceFromRichTextRuns(draftRuns);
+  // Expand the viewBox for large labels without overriding the document style.
+  const previewScale = Math.max(
+    1,
+    effectiveNameFontSize(layout, typography) / NAME_BASE_FONT_SIZE,
+  );
 
   const applyRuns = (runs: RichTextRun[]): void => {
-    setDraftRuns(runs);
+    setEdit({ seed, draft: runs });
     if (!previewing.current) {
       previewing.current = true;
       onPreviewStart?.();
@@ -61,11 +72,13 @@ export function RichLabelEditor({
   return (
     <div className="rich-label-editor">
       <RichTextEditor
-        initialRuns={initialRuns}
+        key={JSON.stringify(seed)}
+        initialRuns={seed}
         ariaLabel="Editable component Name"
         multiline={false}
         onChange={applyRuns}
         onFinish={(runs) => {
+          setEdit(null);
           finishPreview();
           if (!runs) {
             return;
@@ -79,30 +92,25 @@ export function RichLabelEditor({
       />
       <svg
         className="reference-parts-preview"
-        viewBox="0 0 220 48"
-        aria-label={`Name preview ${referenceFromRichTextRuns(draftRuns) || "empty"}`}
+        viewBox={`0 0 ${220 * previewScale} ${48 * previewScale}`}
+        aria-label={`Name preview ${previewText || "empty"}`}
       >
         {draftRuns.length > 0 ? (
           <ComponentTextLabel
             kind="reference"
-            text={referenceFromRichTextRuns(draftRuns)}
-            point={{ x: 12, y: 31 }}
+            text={previewText}
+            point={{ x: 12 * previewScale, y: 31 * previewScale }}
             anchor="start"
             layout={{
               offset: { x: 0, y: 0 },
               hidden: false,
-              fontSizeScale: 0.9,
+              ...layout,
               richText: draftRuns,
             }}
             typography={typography}
           />
         ) : null}
       </svg>
-      <p className="property-hint rich-label-hint">
-        Select characters to format only that part of the Name. Clicking outside
-        the editor applies the change. Default size{" "}
-        {NAME_BASE_FONT_SIZE.toFixed(3)}.
-      </p>
     </div>
   );
 }

@@ -20,3 +20,4 @@ the status column links to the record that changed the affected rule.
 | [013 · Unified stacking order](013-unified-z-order.md) | Accepted |
 | [014 · User device libraries and project embedding](014-user-device-libraries.md) | Accepted |
 | [015 · Local Agent editing session](015-local-agent-session.md) | Status not recorded |
+| [016 · Imported pin labels and circuit copies](016-pin-labels-and-circuit-copies.md) | Accepted |

@@ -26,6 +26,8 @@
 
 ## Device symbols
 
+### Owner-supplied artwork
+
 - Supplied collection: `analog-canvas-device-svg-20261024/device-svg-export`
 - Supplied archive: `analog-canvas-device-svg-20261024.zip`, SHA-256
   `2a53f925a324fe98c915cae12a7ebcd2b7a9a1f068eafa0bc39af4614c78a846`
@@ -42,22 +44,50 @@
 - Integrity ledger: `src/renderer/assets/device-symbols/asset-lock.json`.
 - Per-file hashes: see the ledger. The ledger hashes every copied SVG and removes
   source paths and generator details from the runtime manifest.
-- Runtime packaging: `scripts/build-device-library.mjs` converts the approved
-  manifest and SVG artwork into the single generated file
-  `src/renderer/assets/device-libraries/drawic-built-in.drawiclib.json`. Each
-  device record retains its source filename and source-file SHA-256.
-- Generated library SHA-256:
-  `e4838e02707791541c62eebc2e951a685759cbf02a699229232ceaef6422c771`.
-- Runtime library size: 417,520 bytes, containing 109 primary records and 11
-  distinct alternate appearances (120 total). The transform sanitizes active
-  content and external references, normalizes fixed black paint to the renderer
-  theme color, applies terminal visibility per variant, and derives exact visual
-  pin coordinates and label anchors.
 
 The supplied package reports source commit
 `a239991de3d765ad68729a2fc59b87483c7d401c` in its manifest. That value is retained
 here solely to identify the approved static-art revision; the repository was not
 downloaded or inspected.
+
+### Drawic original artwork
+
+The AC voltage source (`ac-voltage-source`) was drawn directly in SVG for
+Drawic. Its two terminals, circular body and sinusoidal path are stored in
+`src/renderer/assets/device-originals/ac-voltage-source.svg`. The SHA-256 is
+`2251bb4d576be908b02db6ae66c5bd68aadc99de313cf201df0ff1d82e0ed999`.
+
+The separate `Drawic Originals` collection records the source hash, pin
+roles, frame and search terms in `src/renderer/assets/device-originals/manifest.json`.
+The manifest's SHA-256 is
+`e08057fc510c96cbb2f4001e0949013a08c9aa962e3b4d35fbea6bb124048419`.
+
+### Drawic grid-corrected appearances
+
+The 28 SVGs under `src/renderer/assets/device-grid/` are Drawic derivatives of the
+locked SVGs listed by source path in `review.json`. The original inputs and
+their checksum ledger are preserved. Each derived viewBox encloses the
+original art and centers placement on the 10-unit connection grid. The six
+four-input gates use straight west leads at y = -10, 0, 10, 20. Their body
+profiles are stretched vertically to meet the leads. The east output and any
+inversion bubble are centered at y = 5. Pin IDs and audited escape directions
+are preserved. The generated record hashes the actual derivative SVG input.
+The previous pin offsets and directions in the review ledger are used for
+compatibility tests against pin-bound wires stored by earlier versions.
+
+### Generated runtime library
+
+`scripts/build-device-library.mjs` combines both collections and the reviewed
+grid corrections in `src/renderer/assets/device-libraries/drawic-built-in.drawiclib.json`.
+Each device record retains its source filename, collection and source-file
+SHA-256. The transform sanitizes active content and external references,
+normalizes fixed black paint to the renderer theme color, applies terminal
+visibility per variant and derives pin coordinates and label anchors.
+
+The library contains 110 primary records (109 supplied and one original)
+and 11 distinct alternate appearances, for 121 records in 420,401 bytes.
+Its file SHA-256 is
+`6279b145ab5e87ae883ccef869c30350b48060f1afd2fd14ee059e6b56b76283`.
 
 ## Runtime dependencies
 
@@ -71,16 +101,3 @@ packaged application at runtime. License notices are summarized in
 Exported `.drawic.json`, SVG, PNG, PDF, and SPICE files are generated entirely
 from local document data and the single-file bundled device library. Drawic does not add
 remote images, fonts, scripts, or service links to exported documents.
-
-
-### Drawic grid-corrected appearances
-
-The 28 SVGs under `src/renderer/assets/device-grid/` are Drawic derivatives of the
-locked SVGs listed by source path in `review.json`. The original inputs and
-their checksum ledger are preserved. Each derived viewBox encloses the
-original art and centers placement on the 10-unit connection grid. The six
-four-input gates use straight west leads at y = -10, 0, 10, 20. Their body profiles
-are stretched vertically to meet the leads; the east output and any inversion
-bubble are centered at y = 5. Pin IDs and audited escape directions are preserved. The generated record hashes the actual derivative SVG input.
-The previous pin offsets and directions in the review ledger are used for
-compatibility tests against pin-bound wires stored by earlier versions.

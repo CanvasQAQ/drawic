@@ -6,8 +6,7 @@ library directly.
 
 ## Open the audit
 
-Open the **Device library** manager from **Export & tools → DEVICES**, the
-palette's **Manage devices** action, or **Tools → Manage Device Library**, then
+Open **Manage devices** in the palette or **Tools → Manage Device Library**, then
 choose **Browse → Maintenance tools → Audit built-in pins**. The audit shows every built-in
 device with:
 

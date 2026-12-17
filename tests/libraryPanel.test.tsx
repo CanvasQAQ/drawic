@@ -2,7 +2,9 @@ import React from "react";
 import { flushSync } from "react-dom";
 import { createThemedRoot as createRoot } from "./themedRoot";
 import { describe, expect, it, vi } from "vitest";
-import type { DeviceSymbol } from "../src/core/library";
+import { fireEvent } from "@testing-library/react";
+import { loadDeviceLibrary, parseDeviceLibrary, type DeviceSymbol } from "../src/core/library";
+import raw from "../src/renderer/assets/device-libraries/drawic-built-in.drawiclib.json";
 import { LibraryPanel } from "../src/renderer/components/LibraryPanel";
 import { testLibrary } from "./fixtures";
 
@@ -48,6 +50,21 @@ describe("device library appearance", () => {
     container.remove();
   });
 
+  it("offers the AC source in Common and finds its waveform by either localized or SPICE keywords", () => {
+    const { container, root } = renderPanel(loadDeviceLibrary(parseDeviceLibrary(raw)).symbols);
+    const source = () => container.querySelector('[aria-label="AC Voltage Source"]');
+    expect(source()?.querySelector("svg path")?.getAttribute("d")).toContain("C");
+    expect(source()?.previousElementSibling?.textContent).toContain("Voltage Source");
+    expect(source()?.closest(".device-list")?.querySelector("h3")?.textContent).toBe("Common");
+    for (const value of ["交流源", "VAC", "正弦波"]) {
+      fireEvent.change(container.querySelector("input")!, { target: { value } });
+      expect(container.querySelector(".symbol-tile")).toBe(source());
+      expect(source()).toBeTruthy();
+    }
+    root.unmount();
+    container.remove();
+  });
+
   it("filters by source and opens the device manager", () => {
     const symbols = [
       { ...testLibrary[0]!, libraryId: "drawic-built-in" },
@@ -77,6 +94,8 @@ describe("device library appearance", () => {
     );
     expect(onManageDevices).toHaveBeenCalledTimes(1);
 
+    expect(container.querySelector('[aria-label="Source"]')).toBeNull();
+    flushSync(() => container.querySelector<HTMLButtonElement>('[aria-label="Device filters"]')!.click());
     flushSync(() => container.querySelector<HTMLButtonElement>('[aria-label="Source"]')!.click());
     flushSync(() => [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(option => option.textContent?.includes("Custom"))!.click());
     expect(container.textContent).toContain("Custom A");

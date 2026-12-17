@@ -1,4 +1,4 @@
-import { buildConnectivity, pinGraphKey, wireGraphKey } from "./connectivity";
+import { buildConnectivity, wireGraphKey } from "./connectivity";
 import { isOrthogonalPath } from "./geometry";
 import {
   allWires,
@@ -11,9 +11,9 @@ import { findNetGraphViolations } from "./netGraph";
 export function runElectricalRules(
   page: DrawingPage,
   library: readonly SymbolDefinition[],
+  connectivity = buildConnectivity(page, library),
 ): Diagnostic[] {
   const diagnostics: Diagnostic[] = [];
-  const connectivity = buildConnectivity(page, library);
   const symbols = new Map(library.map((symbol) => [symbol.id, symbol]));
 
   const refs = new Map<string, string[]>();
@@ -54,12 +54,14 @@ export function runElectricalRules(
       group.some((key) => key.startsWith("wire:")) || group.some((key) => key.startsWith("label:"));
     if (!attached) {
       const reference = pin.node.reference || pin.node.id;
+      const pinId = pin.symbol.pins[pin.pinIndex]!.key;
       diagnostics.push({
         code: "dangling-pin",
         severity: "warning",
-        message: `${reference} pin ${pin.symbol.pins[pin.pinIndex]?.key ?? pin.pinIndex + 1} is not connected.`,
+        message: `${reference} pin ${pinId} is not connected.`,
         pageId: page.id,
         itemId: pin.node.id,
+        pinId,
       });
     }
   }
@@ -113,9 +115,21 @@ export function runElectricalRules(
     }
   }
 
-  const coveredPins = new Map<string, number>();
-  for (const pin of connectivity.pinTerminals) {
-    coveredPins.set(pinGraphKey(pin.node.id, pin.pinIndex), pin.pinIndex);
+  const nodes = new Map(page.nodes.map((node) => [node.id, node]));
+  for (const label of page.annotations) {
+    const anchor = label.pinAnchor;
+    if (!anchor) continue;
+    const node = nodes.get(anchor.deviceId);
+    const symbol = node && symbols.get(node.symbolId);
+    if (!symbol?.pins.some((pin) => pin.key === anchor.pinId)) {
+      diagnostics.push({
+        code: "missing-label-pin",
+        severity: "error",
+        message: `Net label ${label.text} refers to a missing pin.`,
+        pageId: page.id,
+        itemId: label.id,
+      });
+    }
   }
   if (page.nodes.length > 0 && connectivity.pinTerminals.length === 0) {
     diagnostics.push({

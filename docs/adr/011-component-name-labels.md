@@ -86,6 +86,27 @@ selection formatting is applied only to selected text, and a live preview uses
 the same SVG label renderer. Rich runs are serialized with the document. Lexical
 is renderer-only, bundled locally, and performs no runtime network access.
 
+### 0.4 placement and text rendering
+
+New components with an ASCII letter prefix and a numeric suffix display the
+entire prefix as the base. Only the number is a subscript. This keeps `GND1`,
+`VDD1`, and `R1` visually consistent. The placement preview uses the next
+available Reference, the current rotation, and the same Name layout as the
+placed component. Devices with a hidden Name have no preview label.
+
+Older drawings keep their original Reference interpretation on load, save,
+and layout changes. When the older parser would split a new Reference
+differently, the editor saves the new appearance in the existing rich text
+runs. Renaming or duplicating a component updates any stored numbers and
+retains custom formatting. Reset appearance uses the current defaults.
+
+Names, Values, net labels, text annotations, drawing shapes, and notes use the
+document font family on the canvas, in inline editors, and in SVG exports.
+Bold text uses weight 700. Label scale, object text size, note headings,
+and individual rich text styles still determine the text hierarchy. The
+renderer and exporter share run metrics and position each line independently
+so an ending subscript or superscript cannot displace the following line.
+
 ## Consequences
 
 - Editing visual label properties cannot alter electrical connectivity or

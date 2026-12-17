@@ -1,14 +1,14 @@
 /* UI chrome only. SVG paint on paper and document-authored colors belong to the drawing. */
 :root {
   color-scheme: dark;
-  --ui-shell: #0f172a;
-  --ui-panel: #182235;
-  --ui-raised: #202d43;
-  --ui-field: #111b2d;
-  --ui-hover: #2b3951;
-  --ui-line: #384862;
-  --ui-text: #edf1fa;
-  --ui-muted: #b3bed1;
+  --ui-shell: #1d1e21;
+  --ui-panel: #202125;
+  --ui-raised: #26272b;
+  --ui-field: #1b1c20;
+  --ui-hover: #313338;
+  --ui-line: #3c3e44;
+  --ui-text: #eeeef2;
+  --ui-muted: #b9bbc6;
   --ui-accent: #c6adff;
   --ui-selected: #352b51;
   --ui-primary: #6939c9;
@@ -23,19 +23,21 @@
   --ui-success-surface: #193b36;
   --ui-overlay: rgb(5 9 18 / 68%);
   --ui-shadow: 0 8px 28px rgb(2 6 18 / 32%);
-  --ui-radius: 6px;
-  --ui-control-height: 36px;
+  --ui-radius: 7px;
+  --ui-control-height: 32px;
+  --ui-compact-radius: 6px;
+  --ui-compact-height: 28px;
 }
 :root[data-theme="light"] {
   color-scheme: light;
-  --ui-shell: #eef1f7;
+  --ui-shell: #f6f6f8;
   --ui-panel: #fff;
-  --ui-raised: #f6f7fb;
+  --ui-raised: #f8f8fa;
   --ui-field: #fff;
-  --ui-hover: #e8edf6;
-  --ui-line: #c6cfde;
-  --ui-text: #202b40;
-  --ui-muted: #4d5d76;
+  --ui-hover: #eeeef2;
+  --ui-line: #dedfe5;
+  --ui-text: #22242a;
+  --ui-muted: #5a5e69;
   --ui-accent: #6630ba;
   --ui-selected: #efe8ff;
   --ui-info: #086b80;
@@ -56,6 +58,4 @@
   --ui-primary: var(--accent-9);
   --ui-primary-hover: var(--accent-10);
   --ui-on-primary: var(--accent-contrast);
-  --ui-radius: var(--radius-2);
-  --ui-control-height: calc(36px * var(--scaling));
 }

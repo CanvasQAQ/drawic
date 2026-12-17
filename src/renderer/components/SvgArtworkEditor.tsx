@@ -1,89 +1,134 @@
-import { Button, TextField } from "../ui";
-import React, { useMemo, useState } from "react";
+import { TextField } from "../ui";
+import React, { useState } from "react";
 import { FilterSelect } from "./FilterSelect";
+import { readSvg } from "./deviceSvg";
 
-const geometry = "path,line,polyline,polygon,rect,circle,ellipse,text";
 const attributes: Record<string, string[]> = {
   path: ["d"], line: ["x1", "y1", "x2", "y2"], polyline: ["points"], polygon: ["points"],
   rect: ["x", "y", "width", "height", "rx", "ry"], circle: ["cx", "cy", "r"],
-  ellipse: ["cx", "cy", "rx", "ry"], text: ["x", "y", "font-size", "text-anchor"],
+  ellipse: ["cx", "cy", "rx", "ry"], text: ["text", "x", "y", "font-size", "text-anchor"],
 };
 
-function parse(body: string) {
-  return new DOMParser().parseFromString(`<svg xmlns="http://www.w3.org/2000/svg">${body}</svg>`, "image/svg+xml");
+const labels: Record<string, string> = {
+  cx:"Center X", cy:"Center Y", r:"Radius", rx:"Radius X", ry:"Radius Y", "stroke-width":"Line width",
+  "font-size":"Size", "text-anchor":"Anchor", d:"Path data",
+};
+
+function validate(name: string, raw: string) {
+  const value = raw.trim();
+  if (name === "text") return true;
+  if (!value) return !["d", "points", "width", "height", "r"].includes(name);
+  switch (name) {
+    case "d":
+      if (!/^[Mm][MmZzLlHhVvCcSsQqTtAa\d\s.,eE+\-]+$/.test(value)) return false;
+      return globalThis.CSS?.supports?.("d", `path("${value.replace(/\s+/g, " ")}")`) ?? true;
+    case "transform": {
+      const arity: Record<string, number[]> = {
+        matrix: [6], translate: [1, 2], scale: [1, 2], rotate: [1, 3], skewX: [1], skewY: [1],
+      };
+      const operations = [...value.matchAll(/([a-zA-Z]+)\s*\(([^()]*)\)/g)];
+      return operations.map(op => op[0]).join("").replace(/\s+/g, "") === value.replace(/\s+/g, "") &&
+        operations.every(([, op, args]) => {
+          const values = args!.trim().split(/[\s,]+/);
+          return arity[op!]?.includes(values.length) && values.every(n => n && Number.isFinite(Number(n)));
+        });
+    }
+    case "stroke": case "fill": return /^(?:none|currentColor|#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8}))$/i.test(value);
+    case "text-anchor": return /^(start|middle|end)$/.test(value);
+    case "points": {
+      const values = value.split(/[\s,]+/);
+      return values.length >= 4 && values.length % 2 === 0 && values.every(n => n && Number.isFinite(Number(n)));
+    }
+    default: return Number.isFinite(Number(value)) &&
+      (!["r","rx","ry","width","height","stroke-width","font-size"].includes(name) || Number(value) >= 0);
+  }
 }
 
-export function svgArtworkPreview(body: string, selected: number) {
-  const document = parse(body);
-  document.querySelectorAll(geometry).forEach((element, index) => {
-    element.setAttribute("data-svg-element", String(index));
-    if (index === selected || selected === -2) element.setAttribute("data-svg-selected", "true");
+function updateText(element: Element, value: string) {
+  // Keep the inherited tspan hierarchy and run styling. A changed final
+  // run absorbs extra characters without discarding the preceding runs.
+  const iterator = element.ownerDocument.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+  const runs: Node[] = [];
+  while (iterator.nextNode()) runs.push(iterator.currentNode);
+  if (!runs.length) element.textContent = value;
+  let rest = value;
+  runs.forEach((run, index) => {
+    const count = index === runs.length - 1 ? rest.length : run.textContent?.length ?? 0;
+    run.textContent = rest.slice(0, count);
+    rest = rest.slice(count);
   });
-  return document.documentElement.innerHTML;
 }
 
-export function SvgArtworkEditor({ body, selected, onSelect, onChange }: {
-  body: string; selected: number; onSelect: (index: number) => void; onChange: (body: string) => void;
+export function SvgArtworkEditor({ body, parts, selected, onSelect, onChange, onError }: {
+  body: string;
+  parts: Element[];
+  selected: number;
+  onSelect: (index: number) => void;
+  onChange: (body: string) => void;
+  onError: (error: string) => void;
 }) {
-  const document = useMemo(() => parse(body), [body]);
-  const elements = [...document.querySelectorAll(geometry)];
-  const element = elements[selected];
-  const [groupX, setGroupX] = useState(0);
-  const [groupY, setGroupY] = useState(0);
+  const element = parts[selected];
   return <section className="svg-artwork-editor">
-    <h3>SVG artwork</h3>
-    <p>Choose a part or all artwork. Changes can be undone.</p>
     <FilterSelect label="Artwork element" value={String(selected)} onChange={value => onSelect(Number(value))}
-      options={[{ value: "-1", label: "Choose an element" }, { value: "-2", label: "All artwork" }, ...elements.map((item, index) => ({ value: String(index), label: `${index + 1} · ${item.tagName}` }))]}/>
-    {selected === -2 && <div className="svg-element-fields">
-      <p>Move all SVG artwork on the 1-unit grid. Pins stay at their contact positions.</p>
-      <label>Move X<TextField.Root type="number" step="1" aria-label="Move all artwork X" value={groupX} onChange={event => setGroupX(Number(event.target.value))}/></label>
-      <label>Move Y<TextField.Root type="number" step="1" aria-label="Move all artwork Y" value={groupY} onChange={event => setGroupY(Number(event.target.value))}/></label>
-      <Button type="button" disabled={!groupX && !groupY} onClick={() => {
-        const x = Math.round(groupX), y = Math.round(groupY);
-        const group = document.createElementNS("http://www.w3.org/2000/svg", "g");
-        group.setAttribute("transform", `translate(${x} ${y})`);
-        while (document.documentElement.firstChild) group.appendChild(document.documentElement.firstChild);
-        document.documentElement.appendChild(group);
-        onChange(document.documentElement.innerHTML);
-        setGroupX(0); setGroupY(0);
-      }}>Move selected artwork</Button>
-    </div>}
-    {element && <ElementFields key={`${selected}:${body}`} element={element} onApply={values => {
-      for (const [name, value] of Object.entries(values)) {
-        if (name === "text") element.textContent = value;
-        else if (value.trim()) element.setAttribute(name, value.trim());
-        else element.removeAttribute(name);
-      }
-      onChange(document.documentElement.innerHTML);
-    }} onDelete={() => { element.remove(); onChange(document.documentElement.innerHTML); onSelect(-1); }}/>}
+      options={[{ value: "-1", label: "Choose an element" }, { value: "-2", label: "All artwork" },
+        ...parts.map((item, index) => ({ value: String(index), label: `${index + 1} · ${item.tagName}` }))]}/>
+    {element && <ElementFields key={selected} element={element} onError={onError}
+      onChange={(name,value) => {
+        const svg = readSvg(body);
+        const part = svg.parts[selected]!;
+        if (name === "text") updateText(part, value);
+        else if (value.trim()) part.setAttribute(name, value.trim());
+        else part.removeAttribute(name);
+        onChange(svg.root.innerHTML);
+      }}/>}
   </section>;
 }
 
-function ElementFields({ element, onApply, onDelete }: {
-  element: Element; onApply: (values: Record<string, string>) => void; onDelete: () => void;
+// Valid input updates artwork and history immediately. Invalid text stays in
+// the field and blocks saving, so switching objects cannot discard a draft.
+function ElementFields({ element, onChange, onError }: {
+  element: Element;
+  onChange: (field: string, value: string) => void;
+  onError: (message: string) => void;
 }) {
-  const fields = [...(attributes[element.tagName] ?? []), "transform", "stroke-width", "stroke", "fill",
-    ...(element.tagName === "text" ? ["text"] : [])];
-  const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(fields.map(name =>
-    [name, name === "text" ? element.textContent ?? "" : element.getAttribute(name) ?? ""])));
-  const [error, setError] = useState("");
-  const apply = () => {
-    for (const [name, value] of Object.entries(values)) {
-      if (!value.trim() || name === "text") continue;
-      const valid = name === "d" ? /^[MmZzLlHhVvCcSsQqTtAa\d\s.,eE+\-]+$/.test(value) :
-        name === "transform" ? /^(\s*(?:matrix|translate|scale|rotate|skewX|skewY)\s*\([\d\s.,eE+\-]+\)\s*)+$/.test(value) :
-        name === "stroke" || name === "fill" ? /^(?:none|currentColor|#[0-9a-f]{3,8})$/i.test(value) :
-        name === "text-anchor" ? /^(start|middle|end)$/.test(value) :
-        name === "points" ? /^[\d\s.,eE+\-]+$/.test(value) : Number.isFinite(Number(value));
-      if (!valid) { setError(`Check ${name}. Use SVG coordinates or a local color value.`); return; }
-    }
-    onApply(values);
+  const [invalid, setInvalid] = useState<Record<string,string>>({});
+  const transforms: string[] = [];
+  for (let node: Element | null = element; node; node = node.parentElement) {
+    const transform = node.getAttribute("transform");
+    if (transform) transforms.unshift(transform);
+  }
+  const fields = [...(attributes[element.tagName] ?? []), "stroke-width", "stroke",
+    ...(element.tagName === "line" ? [] : ["fill"]), "transform"];
+  const advanced = ["d","points","transform","text-anchor","stroke","fill"];
+  const input = (name: string) => {
+    const value = name === "text" ? element.textContent : element.getAttribute(name);
+    const label = labels[name] ?? name[0]!.toUpperCase() + name.slice(1);
+    return <label key={name} className={advanced.includes(name) || name === "text" ? "is-wide" : undefined}>
+      {label}
+      <TextField.Root aria-label={`SVG ${name}`} aria-invalid={name in invalid}
+        placeholder={element.parentElement?.closest(`[${name}]`)?.getAttribute(name)
+          ?? (name === "stroke" || name === "fill" ? "Inherited" : "")}
+        value={invalid[name] ?? value ?? ""} onChange={event => {
+          const next = event.target.value;
+          const errors = {...invalid};
+          if (validate(name,next)) {
+            delete errors[name];
+            onChange(name,next);
+          } else errors[name] = next;
+          setInvalid(errors);
+          const field = Object.keys(errors)[0];
+          onError(field ? `Check ${field}. Use SVG coordinates or a local color value.` : "");
+        }} />
+    </label>;
   };
-  return <div className="svg-element-fields">
-    {fields.map(name => <label key={name} className={["d", "points", "transform", "text"].includes(name) ? "is-wide" : undefined}>{name}<TextField.Root aria-label={`SVG ${name}`} value={values[name] ?? ""}
-      onChange={event => { setValues({ ...values, [name]: event.target.value }); setError(""); }}/></label>)}
-    <div><Button type="button" onClick={apply}>Apply artwork changes</Button><Button type="button" onClick={onDelete}>Delete element</Button></div>
-    {error && <p role="alert">{error}</p>}
-  </div>;
+  return <>
+    {transforms.length > 0 && <div className="device-editor-note">
+      Local coordinates · <code>{transforms.join(" ")}</code>
+    </div>}
+    <div className="svg-element-fields">{fields.filter(name => !advanced.includes(name)).map(input)}</div>
+    <details className="device-editor-advanced">
+      <summary>Advanced SVG</summary>
+      <div className="svg-element-fields">{fields.filter(name => advanced.includes(name)).map(input)}</div>
+    </details>
+  </>;
 }

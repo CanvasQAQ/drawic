@@ -17,6 +17,7 @@ import {
   deviceLibraryConflicts,
   emptyUserDeviceLibrary,
   mergeImportedDeviceLibrary,
+  sameDeviceRecord,
   uniqueDeviceId,
   type DeviceImportPolicy,
   type DeviceLibraryConflict,
@@ -54,11 +55,15 @@ export interface DeviceLibraryScreenProps {
   onClose: () => void;
   onChangeUserLibrary: (library: DeviceLibraryFile | null) => void;
   onDiscardUserLibrary: () => void;
-  onSaveUserLibrary: () => Promise<boolean>;
+  onSaveUserLibrary: (file?: DeviceLibraryFile) => Promise<boolean>;
+  loadState?: "loading" | "ready" | "failed";
+  loadError?: string;
+  onRetry?: () => void;
+  onPlace?: (id: string) => void;
   onImportLibrary: () => Promise<DeviceLibraryImportResult>;
   onExportLibrary: (library: DeviceLibraryFile) => Promise<ExportResult>;
   onExportAudit: (content: string) => Promise<ExportResult>;
-  onRefreshEmbedded: () => Status;
+  onRefreshEmbedded: (apply?: boolean) => Status | { kind: "confirm"; message: string };
 }
 
 export function createStarterDevice(id: string): DeviceLibraryRecord {
@@ -117,10 +122,18 @@ export function DeviceLibraryScreen({
   onImportLibrary,
   onExportLibrary,
   onExportAudit,
-  onRefreshEmbedded, actions, onEditorDirty,
+  onRefreshEmbedded, actions, onEditorDirty, onPlace,
+  loadState = "ready", loadError, onRetry,
 }: DeviceLibraryScreenProps) {
   const [tab, setTab] = useState<DeviceLibraryTab>("browse");
   const [query, setQuery] = useState("");
+  const [customQuery, setCustomQuery] = useState("");
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState("");
+  const failedDevice = React.useRef<DeviceLibraryRecord | null>(null);
+  const pendingSave = React.useRef<Promise<boolean> | null>(null);
+  const scroll = React.useRef({ browse: 0, custom: 0 });
+  const screen = React.useRef<HTMLElement>(null);
   const [category, setCategory] = useState("all");
   const [source, setSource] = useState<"all" | DeviceSource>("all");
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(
@@ -129,6 +142,7 @@ export function DeviceLibraryScreen({
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [importState, setImportState] = useState<ImportState | null>(null);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const [refreshMessage, setRefreshMessage] = useState("");
   const [confirmClose, setConfirmClose] = useState(false);
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState<Status>({
@@ -180,12 +194,13 @@ export function DeviceLibraryScreen({
     [selectedIds, userDevices],
   );
   const selectedExistingIds = useMemo(() => {
-    const ids = new Set<string>();
+    // A pending deletion is still present on disk until the library is saved.
+    const ids = new Set(savedUserFile?.devices.map(device => device.id));
     for (const entry of browseEntries) {
       ids.add(entry.record.id);
     }
     return ids;
-  }, [browseEntries]);
+  }, [browseEntries, savedUserFile]);
 
   useEffect(() => {
     const available = new Set(userDevices.map((device) => device.id));
@@ -195,7 +210,16 @@ export function DeviceLibraryScreen({
     });
   }, [userDevices]);
 
+  React.useLayoutEffect(() => {
+    if (editor || tab === "audit") return;
+    const list = screen.current?.querySelector<HTMLElement>(".custom-records, .device-catalog");
+    if (!list) return;
+    list.scrollTop = scroll.current[tab];
+    list.querySelector<HTMLElement>(".custom-record.is-current")?.scrollIntoView?.({ block: "nearest" });
+  }, [editor, tab, activeId]);
+
   const requestClose = useCallback(() => {
+    if (pendingSave.current) return;
     if (userDirty) {
       setConfirmClose(true);
     } else {
@@ -230,6 +254,7 @@ export function DeviceLibraryScreen({
   }, [confirmClose, editor, importState, pendingDeleteId, requestClose]);
 
   const openNewDevice = () => {
+    setSaveError("");
     const existing = new Set([
       ...selectedExistingIds,
       ...userDevices.map((device) => device.id),
@@ -243,6 +268,8 @@ export function DeviceLibraryScreen({
   };
 
   const openEditDevice = (record: DeviceLibraryRecord) => {
+    setSaveError("");
+    setActiveId(record.id);
     setEditor({
       record,
       mode: "edit",
@@ -251,6 +278,7 @@ export function DeviceLibraryScreen({
   };
 
   const openCloneDevice = (record: DeviceLibraryRecord) => {
+    setSaveError("");
     const existing = new Set([
       ...selectedExistingIds,
       ...userDevices.map((device) => device.id),
@@ -263,30 +291,69 @@ export function DeviceLibraryScreen({
     });
   };
 
+  // Saving a device writes only that record. Unrelated pending deletes and
+  // imports stay in the draft until the user explicitly saves the library.
+  const persist = (file?: DeviceLibraryFile) => {
+    if (loadState !== "ready") return Promise.resolve(false);
+    if (pendingSave.current) return pendingSave.current;
+    setSaving(true);
+    setSaveError("");
+    const request = onSaveUserLibrary(file).catch(() => false).then(saved => {
+      if (!saved) {
+        const message = "Could not save the library. Your edits are still here. Retry or export a copy.";
+        setSaveError(message);
+        setStatus({ kind: "error", message });
+      } else {
+        setStatus({ kind: "info", message: "" });
+      }
+      return saved;
+    }).finally(() => {
+      pendingSave.current = null;
+      setSaving(false);
+    });
+    pendingSave.current = request;
+    return request;
+  };
+
   const saveEditorRecord = (record: DeviceLibraryRecord) => {
-    const base = userFile ?? emptyUserDeviceLibrary();
-    const devices = [
-      ...base.devices.filter((device) => device.id !== record.id),
-      record,
-    ];
-    onChangeUserLibrary(
-      buildDeviceLibraryFile({
-        id: base.id,
-        title: base.title,
-        collection: base.source.collection,
-        devices,
-      }),
-    );
-    setEditor((current) => current ? { ...current, record, mode: "edit" } : null);
-    setTab("custom");
-    setStatus({
-      kind: "success",
-      message: `${record.title} is updated in the draft library. Save the library to persist it.`,
+    if (pendingSave.current || loadState !== "ready") return;
+    const update = (file?: DeviceLibraryFile | null) => {
+      const base = file ?? emptyUserDeviceLibrary();
+      return buildDeviceLibraryFile({
+        id: base.id, title: base.title, collection: base.source.collection,
+        devices: [...base.devices.filter(device => device.id !== record.id), record],
+      });
+    };
+    const next = update(userFile);
+    // Until disk confirms the write, the original stays in the library.
+    // Back > Discard can then cleanly abandon even a failed save.
+    void persist(userDirty ? update(savedUserFile) : next).then(saved => {
+      failedDevice.current = saved ? null : record;
+      if (!saved) return;
+      onChangeUserLibrary(next);
+      setEditor(current => current ? { ...current, record, mode: "edit" } : null);
+      if (!catalogFilter(customQuery, "all", "custom")(record, "custom")) setCustomQuery("");
+      setActiveId(record.id);
+      setTab("custom");
     });
   };
 
+  const exportFailedDevice = async () => {
+    if (!failedDevice.current) return;
+    const file = buildDeviceLibraryFile({
+      id: "drawic-user", title: "Custom devices", collection: "user",
+      devices: [failedDevice.current],
+    });
+    try {
+      const result = await onExportLibrary(file);
+      if (!result.canceled) setSaveError("Exported the last save attempt. The local library has not changed.");
+    } catch {
+      setSaveError("Could not export this device. Your edits are still here.");
+    }
+  };
+
   const duplicateDevice = (record: DeviceLibraryRecord) => {
-    const existing = new Set(userDevices.map((device) => device.id));
+    const existing = new Set(selectedExistingIds);
     const id = uniqueDeviceId(record.id, existing);
     const copy = cloneRecord(record, id, `${record.title} (copy)`);
     const base = userFile ?? emptyUserDeviceLibrary();
@@ -298,6 +365,7 @@ export function DeviceLibraryScreen({
         devices: [...base.devices, copy],
       }),
     );
+    setActiveId(id);
     setStatus({ kind: "success", message: `Duplicated ${record.title}.` });
   };
 
@@ -316,20 +384,10 @@ export function DeviceLibraryScreen({
   };
 
   const saveUserLibrary = async () => {
-    setSaving(true);
-    try {
-      const saved = await onSaveUserLibrary();
-      setStatus(
-        saved
-          ? { kind: "success", message: "Custom device library saved." }
-          : { kind: "error", message: "Could not save the custom device library." },
-      );
-      if (saved && confirmClose) {
-        setConfirmClose(false);
-        onClose();
-      }
-    } finally {
-      setSaving(false);
+    if (!userDirty || pendingSave.current) return;
+    if (await persist() && confirmClose) {
+      setConfirmClose(false);
+      onClose();
     }
   };
 
@@ -360,6 +418,13 @@ export function DeviceLibraryScreen({
     }
   };
 
+  const mergeLibrary = (incoming: DeviceLibraryFile, policy: DeviceImportPolicy) => {
+    const { library, added, replaced, skipped } = mergeImportedDeviceLibrary(userFile, incoming, policy);
+    if (added) onChangeUserLibrary(library);
+    setImportState(null);
+    setStatus({ kind: "success", message: `${added - replaced} added · ${replaced} replaced · ${skipped} skipped` });
+  };
+
   const importLibrary = async () => {
     try {
       const result = await onImportLibrary();
@@ -378,12 +443,7 @@ export function DeviceLibraryScreen({
       const conflicts = deviceLibraryConflicts(userFile, incoming);
       const realConflicts = conflicts.filter((conflict) => !conflict.identical);
       if (realConflicts.length === 0) {
-        const merged = mergeImportedDeviceLibrary(userFile, incoming, "keep-local");
-        onChangeUserLibrary(merged.library);
-        setStatus({
-          kind: "success",
-          message: `Imported ${merged.added} device${merged.added === 1 ? "" : "s"}.`,
-        });
+        mergeLibrary(incoming, "keep-local");
       } else {
         setImportState({ incoming, conflicts });
       }
@@ -397,38 +457,27 @@ export function DeviceLibraryScreen({
     }
   };
 
-  const applyImport = (policy: DeviceImportPolicy) => {
-    if (!importState) {
-      return;
+  const refreshEmbedded = (apply = false) => {
+    const result = onRefreshEmbedded(apply);
+    if (result.kind === "confirm") setRefreshMessage(result.message);
+    else {
+      setRefreshMessage("");
+      setStatus(result);
     }
-    const result = mergeImportedDeviceLibrary(
-      userFile,
-      importState.incoming,
-      policy,
-    );
-    onChangeUserLibrary(result.library);
-    setImportState(null);
-    setStatus({
-      kind: "success",
-      message: `Imported ${result.added} device${result.added === 1 ? "" : "s"}${
-        result.skipped > 0 ? `; kept ${result.skipped} local` : ""
-      }.`,
-    });
-  };
-
-  const refreshEmbedded = () => {
-    setStatus(onRefreshEmbedded());
   };
 
   const deviceActions = React.useRef<DeviceActions | null>(null);
   React.useLayoutEffect(() => {
     if (!actions) return;
     actions.current = {
-      saveAll: async () => {
-        if (deviceActions.current && !deviceActions.current.save()) return false;
-        return onSaveUserLibrary();
+      saveAll: async editorDirty => {
+        if (loadState !== "ready") return false;
+        if (!pendingSave.current && editorDirty && !deviceActions.current?.save()) return false;
+        if (pendingSave.current && !await pendingSave.current) return false;
+        return !userDirty || persist();
       },
       command: command => {
+        if (loadState !== "ready" || pendingSave.current) return;
         const device = deviceActions.current;
         if (command === "save-project" || command === "save-project-as") {
           if (device) device.save();
@@ -441,6 +490,36 @@ export function DeviceLibraryScreen({
     return () => { actions.current = null; };
   });
 
+  if (loadState !== "ready") {
+    return <section className="device-library-screen" role="dialog" aria-modal="true" aria-label="Device library">
+      <div className="library-unavailable">
+        <h2>{loadState === "loading" ? "Opening device library…" : "Could not load your device library"}</h2>
+        {loadState === "failed" && <p role="alert">{loadError} Saving is disabled to protect the original library.</p>}
+        <Flex gap="2"><Button onClick={onClose}>Close</Button>
+          {loadState === "failed" && <Button variant="solid" onClick={onRetry}>Retry</Button>}</Flex>
+      </div>
+    </section>;
+  }
+
+  function place(id: string) {
+    const local = userDevices.find(record => record.id === id);
+    const embedded = embeddedFile?.devices.find(record => record.id === id);
+    if (embedded && local && !sameDeviceRecord(local, embedded)) {
+      setEditor(null);
+      setTab("custom");
+      setStatus({ kind: "info", message: "This project uses an earlier version. Refresh project devices before placing the new version." });
+      return;
+    }
+    const saved = savedUserFile?.devices.find(record => record.id === id);
+    if (userDirty && !(saved && local && sameDeviceRecord(local, saved))) {
+      setEditor(null);
+      setTab("custom");
+      setStatus({ kind: "info", message: "Save this device before placing it." });
+      return;
+    }
+    onPlace?.(id);
+  }
+
   if (editor) {
     return (
       <DeviceEditor
@@ -451,7 +530,18 @@ export function DeviceLibraryScreen({
         mode={editor.mode}
         artworkLocked={editor.artworkLocked}
         onSave={saveEditorRecord}
-        onCancel={() => setEditor(null)}
+        saving={saving}
+        saveError={saveError}
+        onExportFailed={() => void exportFailedDevice()}
+        onPlace={onPlace ? () => place(editor.record.id) : undefined}
+        onCancel={() => {
+          if (pendingSave.current) return;
+          if (saveError) {
+            failedDevice.current = null;
+            setStatus({ kind: "info", message: "" });
+          }
+          setEditor(null);
+        }}
       />
     );
   }
@@ -461,6 +551,12 @@ export function DeviceLibraryScreen({
   return (
     <section
       className="device-library-screen"
+      ref={screen}
+      onScrollCapture={event => {
+        const el = event.target as HTMLElement;
+        if (el.matches(".custom-records")) scroll.current.custom = el.scrollTop;
+        if (el.matches(".device-catalog")) scroll.current.browse = el.scrollTop;
+      }}
       role="dialog"
       aria-modal="true"
       aria-labelledby="device-library-title"
@@ -470,7 +566,7 @@ export function DeviceLibraryScreen({
           <h2 id="device-library-title">Device library</h2>
         </div>
         <div className="device-library-tabs" role="tablist" aria-label="Device library sections">
-          <Button variant={tab === "browse" ? "solid" : "soft"}
+          <Button variant={tab === "browse" ? "soft" : "ghost"} color={tab === "browse" ? "violet" : "gray"}
             type="button"
             role="tab"
             aria-selected={tab === "browse"}
@@ -479,7 +575,7 @@ export function DeviceLibraryScreen({
           >
             Browse <span>{browseEntries.length}</span>
           </Button>
-          <Button variant={tab === "custom" ? "solid" : "soft"}
+          <Button variant={tab === "custom" ? "soft" : "ghost"} color={tab === "custom" ? "violet" : "gray"}
             type="button"
             role="tab"
             aria-selected={tab === "custom"}
@@ -489,7 +585,7 @@ export function DeviceLibraryScreen({
             Custom <span>{userDevices.length}</span>
           </Button>
         </div>
-        <IconButton variant="ghost"
+        <IconButton variant="ghost" color="gray"
           type="button"
           className="icon-button"
           onClick={requestClose}
@@ -550,6 +646,8 @@ export function DeviceLibraryScreen({
       ) : null}
 
       {tab === "custom" && <CustomLibrary devices={userDevices} selectedIds={selectedIds}
+        query={customQuery} onQuery={setCustomQuery} currentId={activeId}
+        onPlace={id => place(id)}
         dirty={userDirty} saving={saving} persisted={Boolean(savedUserFile)}
         onNew={openNewDevice} onBrowse={() => setTab("browse")}
         onEdit={openEditDevice} onDuplicate={duplicateDevice} onDelete={setPendingDeleteId}
@@ -559,8 +657,21 @@ export function DeviceLibraryScreen({
           return next;
         })}
         onImport={() => void importLibrary()} onExport={() => void exportLibrary()}
-        onSave={() => void saveUserLibrary()} onRefresh={refreshEmbedded}
+        onSave={() => void saveUserLibrary()} onRefresh={() => refreshEmbedded()}
       />}
+
+      {refreshMessage && (
+        <AlertDialog.Root open onOpenChange={open => { if (!open) setRefreshMessage(""); }}>
+          <AlertDialog.Content maxWidth="420px">
+            <AlertDialog.Title>Refresh project devices?</AlertDialog.Title>
+            <AlertDialog.Description>{refreshMessage}</AlertDialog.Description>
+            <Flex gap="2" mt="4" justify="end">
+              <AlertDialog.Cancel><Button>Cancel</Button></AlertDialog.Cancel>
+              <Button variant="solid" onClick={() => refreshEmbedded(true)}>Update devices</Button>
+            </Flex>
+          </AlertDialog.Content>
+        </AlertDialog.Root>
+      )}
 
       {importState ? (
         <AlertDialog.Root open onOpenChange={open => { if (!open) setImportState(null); }}>
@@ -583,13 +694,13 @@ export function DeviceLibraryScreen({
             </ul>
             <div className="modal-actions">
               <AlertDialog.Cancel><Button type="button">Cancel</Button></AlertDialog.Cancel>
-              <Button type="button" onClick={() => applyImport("keep-local")}>
+              <Button type="button" onClick={() => mergeLibrary(importState.incoming, "keep-local")}>
                 Keep local
               </Button>
-              <Button type="button" onClick={() => applyImport("copy")}>
+              <Button type="button" onClick={() => mergeLibrary(importState.incoming, "copy")}>
                 Import as copies
               </Button>
-              <Button variant="solid" type="button" className="primary-button" onClick={() => applyImport("replace")}>
+              <Button variant="solid" type="button" className="primary-button" onClick={() => mergeLibrary(importState.incoming, "replace")}>
                 Replace
               </Button>
             </div>
@@ -620,7 +731,7 @@ export function DeviceLibraryScreen({
             <span className="modal-kicker">Unsaved library change</span>
             <AlertDialog.Title>Save the custom device library?</AlertDialog.Title>
             <AlertDialog.Description>
-              Device edits are kept in the draft until you save the library.
+              Save all pending library changes before closing? Previously saved devices will be kept either way.
             </AlertDialog.Description>
             <div className="modal-actions">
               <AlertDialog.Cancel><Button type="button">Cancel</Button></AlertDialog.Cancel>

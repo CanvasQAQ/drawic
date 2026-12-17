@@ -44,6 +44,7 @@ export interface SymbolFrame {
 
 export interface SymbolDefinition {
   id: string;
+  templateId?: string;
   variantOf?: string;
   variantId?: string;
   label: string;
@@ -175,6 +176,8 @@ export interface Annotation {
   size: number;
   wireId?: string;
   netId?: string;
+  /** SPICE labels bind directly to a terminal, independently of text position. */
+  pinAnchor?: ConnectionAnchor;
   color?: string;
   align?: AnnotationAlign;
   bold?: boolean;
@@ -282,6 +285,7 @@ export interface Diagnostic {
   message: string;
   pageId: string;
   itemId?: string;
+  pinId?: string;
 }
 
 export type ProjectValidation<T> =
@@ -438,6 +442,15 @@ export function replacePage(
     },
     now,
   );
+}
+
+export function selectionOnPage(page: DrawingPage, selection: readonly SelectionRef[]): SelectionRef[] {
+  if (!selection.length) return [];
+  const ids = new Set([
+    ...page.nodes.map(node => node.id), ...page.annotations.map(item => item.id), ...page.shapes.map(item => item.id),
+    ...allWires(page).map(({wire}) => wire.id), ...allJunctions(page).map(({junction}) => junctionSelectionId(junction)),
+  ]);
+  return selection.filter(item => ids.has(item.id));
 }
 
 export function selectionEquals(a: SelectionRef, b: SelectionRef): boolean {
@@ -871,6 +884,19 @@ function parseAnnotation(value: unknown, index: number): Annotation {
   if (value.kind !== "text" && value.kind !== "net") {
     throw new ProjectFormatError("invalid-field", `${field}.kind is not supported.`);
   }
+  let pinAnchor: ConnectionAnchor | undefined;
+  if (value.pinAnchor !== undefined) {
+    if (
+      value.kind !== "net" || !isRecord(value.pinAnchor) ||
+      value.wireId !== undefined || value.netId !== undefined
+    ) {
+      throw new ProjectFormatError("invalid-field", `${field}.pinAnchor requires a standalone net label.`);
+    }
+    pinAnchor = {
+      deviceId: expectString(value.pinAnchor.deviceId, `${field}.pinAnchor.deviceId`),
+      pinId: expectString(value.pinAnchor.pinId, `${field}.pinAnchor.pinId`),
+    };
+  }
   const text = expectString(value.text, `${field}.text`);
   const richText =
     value.richText === undefined
@@ -889,6 +915,7 @@ function parseAnnotation(value: unknown, index: number): Annotation {
     x: expectFinite(value.x, `${field}.x`),
     y: expectFinite(value.y, `${field}.y`),
     size: expectFinite(value.size, `${field}.size`),
+    ...(pinAnchor ? { pinAnchor } : {}),
     ...(value.wireId === undefined
       ? {}
       : { wireId: expectString(value.wireId, `${field}.wireId`) }),
@@ -1112,6 +1139,7 @@ export function parseProjectText(text: string): DrawicDocument {
     try {
       embeddedLibrary = parseDeviceLibrary(raw.embeddedLibrary, {
         sanitize: true,
+        allowLegacyPinCollisions: true,
       });
     } catch (error) {
       const detail =
@@ -1138,7 +1166,18 @@ export function parseProjectText(text: string): DrawicDocument {
   };
 
   const ids = new Set<string>();
-  for (const id of [
+  for (const id of documentIdentifiers(document)) {
+    if (ids.has(id)) {
+      throw new ProjectFormatError("duplicate-id", `Duplicate stable identifier: ${id}`);
+    }
+    ids.add(id);
+  }
+
+  return document;
+}
+
+export function documentIdentifiers(document: DrawicDocument): string[] {
+  return [
     document.id,
     ...document.pages.flatMap((page) => [
       page.id,
@@ -1151,14 +1190,7 @@ export function parseProjectText(text: string): DrawicDocument {
       ...page.annotations.map((annotation) => annotation.id),
       ...page.shapes.map((shape) => shape.id),
     ]),
-  ]) {
-    if (ids.has(id)) {
-      throw new ProjectFormatError("duplicate-id", `Duplicate stable identifier: ${id}`);
-    }
-    ids.add(id);
-  }
-
-  return document;
+  ];
 }
 
 export function serializeProject(document: DrawicDocument): string {

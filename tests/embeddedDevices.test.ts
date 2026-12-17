@@ -11,6 +11,7 @@ import {
 } from "../src/core/deviceLibraryRegistry";
 import { catalogFilter } from "../src/core/deviceCatalog";
 import { addComponent } from "../src/core/editor";
+import { addTestWire } from "./fixtures";
 import {
   createDocument,
   parseProjectText,
@@ -147,6 +148,64 @@ describe("embedded project device library", () => {
       ["1", -10],
       ["2", 10],
     ]);
+  });
+
+  it("opens projects with legacy duplicate pin keys without silently renumbering them", () => {
+    const { embedded } = fixture();
+    embedded.embeddedLibrary!.devices[0]!.pins[1]!.key = "1";
+    const parsed = parseProjectText(serializeProject(embedded));
+    expect(parsed.embeddedLibrary?.devices[0]?.pins.map(pin => pin.key)).toEqual(["1", "1"]);
+  });
+
+  it("checks standalone pin labels and carries label offsets through a compatible refresh", () => {
+    const { embedded } = fixture();
+    const page = embedded.pages[0]!;
+    const node = page.nodes[1]!;
+    const reference = node.labelLayout!.reference!;
+    reference.color = "#ff0000";
+    node.value = "test";
+    node.labelLayout!.value = {
+      placement: "manual", hidden: false, offset: { x: 2, y: 3 }, position: { x: 90, y: 100 },
+    };
+    page.annotations.push({
+      id: "pin-label", kind: "net", x: 53, y: -6, size: 14, text: "OUT",
+      pinAnchor: { deviceId: node.id, pinId: "2" },
+    });
+    const revised = record("custom-a", "Revised");
+    revised.frame = { x: -20, y: -20, width: 40, height: 40 };
+    revised.pins[1]!.x = 20;
+    const refresh = () => embedReferencedDevices(embedded, {
+      refreshExisting: true,
+      builtIn: loadDeviceLibrary(buildDeviceLibraryFile({
+        id: "built-in", title: "Builtin", collection: "builtin", devices: [record("resistor", "Resistor")],
+      })),
+      userLibrary: buildDeviceLibraryFile({
+        id: "user", title: "User", collection: "user", devices: [revised],
+      }),
+    });
+
+    revised.pins[1]!.key = "other";
+    const blocked = refresh();
+    expect(blocked.document).toBe(embedded);
+    expect(blocked.incompatiblePins).toEqual([
+      { page: page.name, device: "X1", pin: "2", wire: "pin-label" },
+    ]);
+
+    revised.pins[1]!.key = "2";
+    addTestWire(page, "net", "wire", [{ x: 50, y: 0 }, { x: 90, y: 0 }],
+      { kind: "pin", deviceId: node.id, pinId: "2" });
+    page.annotations.push({
+      id: "wire-label", kind: "net", x: 70, y: -7, size: 14, text: "OUT", netId: "net", wireId: "wire",
+    });
+    const updated = refresh().document.pages[0]!;
+    expect(updated.annotations[0]).toMatchObject({ x: 63, y: -6 });
+    expect(updated.annotations[1]).toMatchObject({ x: 75, y: -7 });
+    expect(updated.nodes[0]).toBe(page.nodes[0]);
+    expect(updated.nodes[1]?.labelLayout?.reference).toMatchObject({
+      placement: "default", color: "#ff0000", position: { y: reference.position!.y + 10 },
+    });
+    expect(updated.nodes[1]?.labelLayout?.value).toEqual(node.labelLayout!.value);
+    expect(page.annotations[0]?.x).toBe(53);
   });
 
   it("keeps the project snapshot on normal save and updates it only on refresh", () => {

@@ -19,6 +19,11 @@ The supplied package contained no standalone license file. The release owner's
 written authorization in the product brief is the documented distribution
 basis. Redistributors should preserve this notice and provenance ledger.
 
+The same runtime library includes an AC voltage source drawn for Drawic.
+The original artwork and pin metadata are tracked separately in
+`src/renderer/assets/device-originals/manifest.json` under the collection
+name `Drawic Originals`. The supplied collection remains at 126 SVG files.
+
 ## Runtime software
 
 Drawic packages the following principal open-source components. Full license

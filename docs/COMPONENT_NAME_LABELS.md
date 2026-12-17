@@ -31,7 +31,10 @@ the effective Name font size, `H = 0.72 * F`, and
 | top | `round(centerX)` | `round(top - 4 - D)` | middle |
 
 Coordinates use the world canvas with y increasing downward. Placement is not
-snapped to the wire grid.
+snapped to the wire grid. When both labels are visible, their baseline
+spacing accommodates the Name subscript drop, the Value cap height and
+a gap of 0.2 times the larger size. Changing the component label scale
+recalculates automatic positions on every page and preserves manual positions.
 
 ## Render and persistence
 
@@ -47,12 +50,20 @@ wires.
 
 ## Standard Reference appearance
 
-- `M1`, `R12`, and similar forms: bold italic base plus bold upright subscript.
+- Newly placed components use a bold italic base for every letter in a
+  numbered ASCII prefix and a bold upright subscript for the digits.
+  In `VDD12`, the base is `VDD` and the subscript is `12`. The placement
+  preview shows the same Name that the component will receive.
 - `M_TAIL`: `M` base plus `TAIL` subscript; the underscore is not displayed.
 - `XU0`, `OA1`: all prefix letters form the base and trailing digits are the
   subscript.
 - A leading Greek character is the base and the remainder is the subscript.
 - Unmatched forms remain ordinary text.
+
+Earlier drawings retain their original formatting. For example, an old
+`GND1` with no stored rich text remains plain. New Names store rich text
+when needed to keep the entire prefix together. Renumbering updates those
+runs as well as the electrical Reference.
 
 The default Name font size is `15.116`. Document typography scale and the
 individual label scale both multiply it. Rich subscripts use scale `0.76`,

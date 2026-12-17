@@ -10,8 +10,11 @@ Related: [ADR 001](adr/001-layered-security.md),
 [DEVICE_PIN_AUDIT.md](DEVICE_PIN_AUDIT.md), and
 [AGENT_WORKFLOW.md](AGENT_WORKFLOW.md).
 
-This document records the implementation plan and design decisions. See the
-README and agent workflow for current behavior.
+This is the original implementation plan. The 0.4 development preview adds
+direct single-device saves, editable SVG clones, selected-device exports
+and pin checks during project refresh. See the
+[current workflow](../README.md#create-or-adapt-a-device) and
+[ADR 014](adr/014-user-device-libraries.md) for current behavior.
 
 ## 1. Summary
 

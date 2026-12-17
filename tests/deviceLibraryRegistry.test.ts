@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import {
   loadDeviceLibrary,
+  parseDeviceLibrary,
   type DeviceLibraryFile,
   type DeviceLibraryRecord,
 } from "../src/core/library";
@@ -244,6 +245,16 @@ describe("project device embedding", () => {
 });
 
 describe("import conflicts", () => {
+  it("rejects ambiguous pin ids and connection keys before importing", () => {
+    const device = record("custom-a");
+    const incoming = library("incoming", [device]);
+    device.pins[1]!.id = "1";
+    expect(() => parseDeviceLibrary(incoming)).toThrow(/custom-a.*Duplicate pin id 1/);
+    device.pins[1]!.id = "2";
+    device.pins[1]!.key = "1";
+    expect(() => parseDeviceLibrary(incoming)).toThrow(/custom-a.*Duplicate pin key 1/);
+  });
+
   it("distinguishes identical and conflicting device ids", () => {
     const existing = library("user", [record("custom-a"), record("custom-b")]);
     const incoming = library("imported", [
@@ -286,7 +297,29 @@ describe("user library import policies", () => {
       result.library.devices.find((device) => device.id === "custom-a")?.title,
     ).toBe("Imported");
     expect(result.added).toBe(2);
+    expect(result.replaced).toBe(1);
     expect(result.skipped).toBe(0);
+  });
+
+  it("reserves incoming ids before assigning copies and skips identical entries", () => {
+    const same = record("custom-b");
+    const base = library("user", [...existing.devices, same]);
+    const records = library("incoming", [
+      record("custom-a", "Changed"),
+      record("custom-a-2", "Separate"),
+      { ...same, frame: { width: 20, height: 20, x: -10, y: -10 } },
+    ]);
+    const result = mergeImportedDeviceLibrary(base, records, "copy");
+    expect(result).toMatchObject({ added: 2, replaced: 0, skipped: 1 });
+    expect(result.library.devices.map(d => [d.id, d.title])).toEqual([
+      ["custom-a", "Local"], ["custom-a-2", "Separate"],
+      ["custom-a-3", "Changed (copy)"], ["custom-b", "custom-b"],
+    ]);
+    for (const policy of ["keep-local", "replace", "copy"] as const) {
+      const unchanged = mergeImportedDeviceLibrary(base, base, policy);
+      expect(unchanged.library).toBe(base);
+      expect(unchanged).toMatchObject({ added: 0, replaced: 0, skipped: 2 });
+    }
   });
 
   it("imports conflicts as copies with new ids", () => {

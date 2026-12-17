@@ -1,0 +1,81 @@
+.canvas-controls.is-docked {
+  position: static;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  overflow: visible;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+
+.canvas-controls button,
+.canvas-controls.is-docked button {
+  box-sizing: border-box;
+  width: 26px;
+  height: 24px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.canvas-controls button.canvas-zoom-reset {
+  width: 46px;
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+
+.canvas-controls svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.45;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.schematic-canvas:is(.tool-wire, .tool-junction, .tool-net-label) * {
+  cursor: crosshair;
+}
+
+.schematic-canvas:is(.tool-wire, .tool-junction) .wire-group.is-net-highlighted .wire-visible {
+  stroke: #087d71;
+}
+
+.schematic-canvas .wire-draft circle {
+  vector-effect: non-scaling-stroke;
+}
+
+.connection-target :is(rect, circle) {
+  fill: #087d71;
+  stroke: var(--paper, #fbfaf6);
+  stroke-width: 1.8;
+}
+
+.connection-target[data-kind="open"] circle {
+  fill: var(--paper, #fbfaf6);
+  stroke: #b27126;
+}
+
+.connection-target text {
+  font: 600 12px var(--diagram-font, sans-serif);
+  fill: #09675e;
+  stroke: var(--paper, #fbfaf6);
+  stroke-width: 4;
+  stroke-linejoin: round;
+  paint-order: stroke;
+}
+
+.diagnostic-pin circle {
+  fill: rgb(255 206 133 / 38%);
+  stroke: #ae4c12;
+  stroke-width: 2;
+}
+
+.diagnostic-pin circle:last-child {
+  fill: #ae4c12;
+  stroke: var(--paper, #fbfaf6);
+  stroke-width: 1;
+}

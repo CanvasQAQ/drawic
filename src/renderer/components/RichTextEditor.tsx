@@ -33,6 +33,11 @@ import { LexicalComposer } from "@lexical/react/LexicalComposer";
 import { useLexicalComposerContext } from "@lexical/react/LexicalComposerContext";
 import { ContentEditable } from "@lexical/react/LexicalContentEditable";
 import { RichTextPlugin } from "@lexical/react/LexicalRichTextPlugin";
+import {
+  SUBSCRIPT_BASELINE_DROP,
+  SUBSCRIPT_HORIZONTAL_GAP,
+  SUBSCRIPT_SCALE,
+} from "../../core/labels";
 import type { RichTextRun } from "../../core/model";
 
 export interface RichTextEditorHandle {
@@ -91,6 +96,14 @@ const TOOLBAR_BUTTONS: ReadonlyArray<{
 
 const FONT_SIZE_SCALE_STYLE = "--drawic-font-size-scale";
 const SIX_DIGIT_HEX_COLOR = /^#[0-9a-f]{6}$/i;
+
+// CSS em lengths on sub/sup refer to the reduced glyph size. SVG uses
+// offsets measured from the base run before the script scale is applied.
+const SCRIPT_STYLE = {
+  "--diagram-script-scale": SUBSCRIPT_SCALE,
+  "--diagram-script-drop": `${SUBSCRIPT_BASELINE_DROP / SUBSCRIPT_SCALE}em`,
+  "--diagram-script-gap": `${SUBSCRIPT_HORIZONTAL_GAP / SUBSCRIPT_SCALE}em`,
+} as React.CSSProperties;
 
 // Lexical renders at most one inline element per run (bold wins over italic),
 // so composable formats need theme classes instead of relying on the tag.
@@ -517,8 +530,11 @@ function FormatToolbar({
       aria-label={toolbarLabel}
     >
       {TOOLBAR_BUTTONS.map((button) => (
-        <Button variant={formats[button.format] ? "solid" : "soft"}
+        <Button
           key={button.format}
+          variant={formats[button.format] ? "soft" : "ghost"}
+          color={formats[button.format] ? "violet" : "gray"}
+          data-format={button.format}
           type="button"
           title={button.label}
           aria-label={button.label}
@@ -740,6 +756,7 @@ function EditorSurface({
         contentEditable={
           <ContentEditable
             className="rich-text-content"
+            style={SCRIPT_STYLE}
             aria-label={ariaLabel}
           />
         }

@@ -5,10 +5,12 @@ import type { Theme } from "../theme";
 
 interface TitleBarProps {
   documentTitle: string;
+  dirty?: boolean;
   platform: string;
   theme: Theme;
   onToggleTheme: () => void;
   actions?: ReactNode;
+  children?: ReactNode;
 }
 
 function ThemeIcon({ theme }: { theme: Theme }) {
@@ -26,10 +28,12 @@ function ThemeIcon({ theme }: { theme: Theme }) {
 
 export function TitleBar({
   documentTitle,
+  dirty,
   platform,
   theme,
   onToggleTheme,
   actions,
+  children,
 }: TitleBarProps): ReactNode {
   const isMac = platform === "darwin";
   const [maximized, setMaximized] = useState(false);
@@ -70,10 +74,11 @@ export function TitleBar({
         <span className="window-titlebar-mark">
           <img src={brandIconUrl} alt="" draggable={false} />
         </span>
-        <span className="window-titlebar-brand">Drawic</span>
-        <span className="window-titlebar-title">{documentTitle}</span>
+        <span className="window-titlebar-title" title={documentTitle}>{documentTitle}</span>
+        {dirty && <span className="window-unsaved" role="img" aria-label="Unsaved changes" title="Unsaved changes" />}
       </div>
 
+      {children}
       <div className="window-titlebar-actions">
         {actions}
         <IconButton variant="ghost"

@@ -7,6 +7,9 @@ Import controls from `src/renderer/ui.tsx`. The production shell and the browser
 | Change the accent, gray palette, radius, or density of ordinary controls | Edit the props on `AppTheme` in `src/renderer/ui.tsx`. Use `scaling` for density. |
 | Change the current light/dark preference | Use the title-bar toggle. `App.tsx` resolves the saved preference and system appearance with `theme.ts`. |
 | Change a panel or shell surface | Use the semantic chrome variables in `appearance.css`. Paper, device art, Net colors and SVG export belong to the drawing. |
+| Size workspace actions | Pair the control height and radius in `appearance.css` for standard fields and actions (32 px, 7 px corners) or compact tools (28 px, 6 px corners). Use neutral ghost and violet soft variants for toolbar toggles and keep their hit areas identical across states. |
+| Change diagram text or its in-place editor | Keep font stacks and component label metrics in `src/core/labels.ts` and rich runs in `src/core/richText.ts`. `typography.css` applies these choices to editors. Check the exported SVG and both themes. |
+| Change wire or junction targets and docked view controls | Use `components/canvasInteraction.css`. The view controls render in the footer through a React portal. |
 | Arrange controls or change title-bar hit targets | Use `styles.css`. Window controls share the same geometry as the theme button. `workspace.css` and `deviceCatalog.css` occupy the lower-priority workspace CSS layer. |
 
 Use `Button` for actions and `IconButton` with an accessible name for icon-only actions. The shared button defaults to neutral and soft. Use `variant="solid"` for the primary or selected action, `color="red"` for destructive actions, and `aria-pressed` for toggles. Keep action handlers, disabled state, form submit behavior and platform window operations at the call site.

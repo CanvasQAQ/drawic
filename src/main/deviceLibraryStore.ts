@@ -38,7 +38,7 @@ async function readDeviceLibraryText(path: string): Promise<string | null> {
     throw error;
   }
   if (!details.isFile()) {
-    return null;
+    throw new Error("The device library path is not a regular file.");
   }
   if (details.size > MAX_DEVICE_LIBRARY_BYTES) {
     throw new Error("Device libraries over 10 MB are not accepted.");
@@ -68,4 +68,33 @@ export async function importDeviceLibraryFile(
     throw new Error("The selected device library is not a regular file.");
   }
   return normalizeDeviceLibraryText(content);
+}
+
+/** A failed read must never be treated as a new, empty library. */
+export function userLibrarySession(path: string) {
+  let loaded: string | null | undefined;
+  let writing = false;
+  return {
+    async load() {
+      if (writing) throw new Error("Library save in progress.");
+      loaded = undefined;
+      loaded = await loadUserDeviceLibrary(path);
+      return loaded;
+    },
+    async save(content: string) {
+      if (loaded === undefined) throw new Error("Load the local library before saving.");
+      if (writing) throw new Error("Library save in progress.");
+      writing = true;
+      try {
+        if (await loadUserDeviceLibrary(path) !== loaded) {
+          throw new Error("The library changed on disk. Export your edits before reopening Drawic.");
+        }
+        const normalized = normalizeDeviceLibraryText(content);
+        await atomicWriteFile(path, normalized);
+        loaded = normalized;
+      } finally {
+        writing = false;
+      }
+    },
+  };
 }

@@ -1,5 +1,7 @@
-import { Button, IconButton, TextArea, TextField } from "../ui";
-import React, { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Button, IconButton } from "../ui";
+import { CommitField } from "./CommitField";
+import { componentLabelStyle, fontStack } from "../../core/labels";
+import React, { useEffect, useRef, useState, type ReactNode } from "react";
 import { nodeLabelVisible } from "../../core/geometry";
 import {
   clampNoteTextOffset,
@@ -104,58 +106,6 @@ function ColorField({
             Default
           </Button>
         ) : null}
-      </div>
-    </div>
-  );
-}
-
-function CommitField({
-  label,
-  value,
-  onCommit,
-  multiline = false,
-  action,
-}: {
-  label: string;
-  value: string;
-  onCommit: (value: string) => void;
-  multiline?: boolean;
-  action?: ReactNode;
-}) {
-  const inputId = useId();
-  const [draft, setDraft] = useState(value);
-  useEffect(() => setDraft(value), [value]);
-  const commit = (): void => {
-    if (draft !== value) {
-      onCommit(draft);
-    }
-  };
-  return (
-    <div className="property-field">
-      <label htmlFor={inputId}>{label}</label>
-      <div className={action ? "property-input-with-action" : undefined}>
-      {multiline ? (
-        <TextArea
-          id={inputId}
-          value={draft}
-          onChange={(event) => setDraft(event.target.value)}
-          onBlur={commit}
-          rows={3}
-        />
-      ) : (
-        <TextField.Root
-          id={inputId}
-          value={draft}
-          onChange={(event) => setDraft(event.target.value)}
-          onBlur={commit}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") {
-              event.currentTarget.blur();
-            }
-          }}
-        />
-      )}
-      {action}
       </div>
     </div>
   );
@@ -480,13 +430,12 @@ export function PropertiesPanel({
       : null;
 
   return (
-    <aside className="properties-panel" aria-label="Properties">
+    <aside className="properties-panel" aria-label="Properties"
+      style={{ "--diagram-font": fontStack(typography) } as React.CSSProperties}>
       <div className="panel-heading">
-        <div>
-          <span className="eyebrow">Inspector</span>
-          <h2>Properties</h2>
-        </div>
+        <h2>Properties</h2>
         <IconButton variant="ghost"
+          color="gray"
           className="icon-button"
           type="button"
           title="Hide properties"
@@ -499,16 +448,13 @@ export function PropertiesPanel({
 
       {selectedNode ? (
         <PropertiesSection title="Component">
-          <div className="selection-kind">
-            <span className="kind-swatch kind-node" />
-            Selected component
-          </div>
           <CommitField
             label="Reference"
             value={selectedNode.reference}
             onCommit={(reference) => onUpdateNode(selectedNode.id, { reference })}
             action={
-              <Button variant={nodeLabelVisible(selectedNode, "reference") ? "solid" : "soft"}
+              <Button variant={nodeLabelVisible(selectedNode, "reference") ? "soft" : "ghost"}
+                color={nodeLabelVisible(selectedNode, "reference") ? "violet" : "gray"}
                 type="button"
                 className="label-visibility-toggle"
                 aria-label={`${
@@ -542,7 +488,8 @@ export function PropertiesPanel({
             value={selectedNode.value}
             onCommit={(value) => onUpdateNode(selectedNode.id, { value })}
             action={
-              <Button variant={nodeLabelVisible(selectedNode, "value") ? "solid" : "soft"}
+              <Button variant={nodeLabelVisible(selectedNode, "value") ? "soft" : "ghost"}
+                color={nodeLabelVisible(selectedNode, "value") ? "violet" : "gray"}
                 type="button"
                 className="label-visibility-toggle"
                 aria-label={`${
@@ -599,7 +546,7 @@ export function PropertiesPanel({
               <RichLabelEditor
                 key={`name-${selectedNodeLabel.id}`}
                 reference={selectedNodeLabel.reference}
-                storedRuns={selectedNodeLabelLayout?.richText}
+                layout={selectedNodeLabelLayout}
                 typography={typography}
                 onChange={(reference, runs) =>
                   onUpdateReferenceLabel(
@@ -643,7 +590,10 @@ export function PropertiesPanel({
               <input
                 type="color"
                 aria-label="Label color"
-                value={selectedNodeLabelLayout?.color ?? "#19333e"}
+                value={componentLabelStyle(
+                  selection[0]?.label === "value" ? "value" : "reference",
+                  selectedNodeLabelLayout, typography,
+                ).color}
                 onChange={(event) =>
                   onUpdateNodeLabel(
                     selectedNodeLabel.id,
@@ -1135,7 +1085,7 @@ export function PropertiesPanel({
               </div>
             </dl>
             <SliderField
-              label="Type scale"
+              label="Component label scale"
               value={typography?.scale ?? 1}
               min={0.5}
               max={3}

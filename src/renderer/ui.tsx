@@ -23,7 +23,7 @@ export function AppTheme({ appearance, children }: {
   children: React.ReactElement;
 }) {
   return <Theme asChild appearance={appearance} accentColor="violet" grayColor="slate"
-    radius="small" scaling="95%" panelBackground="solid" hasBackground={false}>
+    radius="large" scaling="95%" panelBackground="solid" hasBackground={false}>
     {children}
   </Theme>;
 }

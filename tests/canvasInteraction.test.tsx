@@ -3,6 +3,7 @@ import { flushSync } from "react-dom";
 import type { Root } from "react-dom/client";
 import { createThemedRoot as createRoot } from "./themedRoot";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_SERIF_FONT_STACK } from "../src/core/labels";
 import {
   createEmptyPage,
   junctionSelectionId,
@@ -22,6 +23,7 @@ import {
   addTestJunction,
   addTestNet,
   addTestWire,
+  groundSymbol,
   testLibrary,
   twoPinSymbol,
   wireInPage,
@@ -79,9 +81,19 @@ function pointerEvent(type: string, clientX: number, clientY: number, extra = {}
   return event;
 }
 
+async function hoverAt(target: Element, x: number, y: number) {
+  flushSync(() => target.dispatchEvent(pointerEvent("pointermove", x, y)));
+  // React batches continuous pointer events until the next task.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 interface RenderOptions {
   page?: DrawingPage;
-  tool?: "select" | "duplicate" | "wire" | "net-label" | "text" | "rectangle" | "ellipse" | "note";
+  tool?: React.ComponentProps<typeof SchematicCanvas>["tool"];
+  viewControlsHost?: HTMLElement;
+  diagnosticPin?: { deviceId: string; pinId: string };
+  typography?: { family: "sans" | "serif"; scale: number };
+  onAddJunction?: (point: Point) => void;
   placementSymbol?: typeof twoPinSymbol | null;
   selection?: Array<{ kind: "node" | "node-label" | "wire" | "junction" | "annotation" | "shape"; id: string }>;
   onSelectionChange?: (selection: Array<{ kind: "node" | "node-label" | "wire" | "junction" | "annotation" | "shape"; id: string }>) => void;
@@ -114,15 +126,19 @@ function renderCanvas(options: RenderOptions = {}): {
   container: HTMLElement;
   root: Root;
   page: DrawingPage;
+  rerender: (changes: Partial<React.ComponentProps<typeof SchematicCanvas>>) => void;
 } {
   const page = options.page ?? createEmptyPage("Canvas");
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  flushSync(() =>
+  const rerender = (changes: Partial<React.ComponentProps<typeof SchematicCanvas>>) => flushSync(() =>
     root.render(
       <SchematicCanvas
         page={page}
+        viewControlsHost={options.viewControlsHost ?? null}
+        diagnosticPin={options.diagnosticPin ?? null}
+        typography={options.typography}
         library={testLibrary}
         tool={options.tool ?? "select"}
         placementSymbol={options.placementSymbol ?? null}
@@ -134,7 +150,7 @@ function renderCanvas(options: RenderOptions = {}): {
         onUpdateWire={options.onUpdateWire ?? vi.fn()}
         onUpdateNode={vi.fn()}
         onMoveNodeLabel={options.onMoveNodeLabel ?? vi.fn()}
-        onAddJunction={vi.fn()}
+        onAddJunction={options.onAddJunction ?? vi.fn()}
         onAddAnnotation={options.onAddAnnotation ?? vi.fn()}
         onUpdateAnnotation={options.onUpdateAnnotation ?? vi.fn()}
         onAddShape={options.onAddShape ?? vi.fn()}
@@ -149,10 +165,12 @@ function renderCanvas(options: RenderOptions = {}): {
         onInitialEditShapeConsumed={options.onInitialEditShapeConsumed}
         onNoteEditingFinished={options.onNoteEditingFinished}
         onTextEditingFinished={options.onTextEditingFinished}
+        {...changes}
       />,
     ),
   );
-  return { container, root, page };
+  rerender({});
+  return { container, root, page, rerender };
 }
 
 function addResistor(page: DrawingPage, id: string, x: number, y: number): void {
@@ -169,7 +187,7 @@ function addResistor(page: DrawingPage, id: string, x: number, y: number): void 
 }
 
 describe("canvas interactions", () => {
-  it("keeps the pointer position stable while zooming and shows a placement ghost", () => {
+  it("keeps the pointer position stable while zooming and shows a placement ghost", async () => {
     const zoomed = zoomViewport(
       { x: 0, y: 0, width: 1600, height: 1000 },
       { x: 400, y: 250 },
@@ -179,9 +197,32 @@ describe("canvas interactions", () => {
 
     const { container, root } = renderCanvas({ placementSymbol: twoPinSymbol });
     const svg = container.querySelector("svg.schematic-canvas")!;
-    flushSync(() => svg.dispatchEvent(pointerEvent("pointermove", 240, 180)));
+    expect(container.querySelector(".placement-ghost")).toBeNull();
+    await hoverAt(svg, 240, 180);
     expect(container.querySelector(".placement-ghost")).not.toBeNull();
-    expect(container.querySelector(".placement-ghost text")?.textContent).toBe("Resistor");
+    expect(container.querySelector(".placement-ghost .component-reference")?.textContent).toBe("R1");
+    flushSync(() => svg.dispatchEvent(pointerEvent("pointerout", 801, 180)));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(container.querySelector(".placement-ghost")).toBeNull();
+    root.unmount();
+  });
+
+  it("previews the next designator with the same type style as the placed device", async () => {
+    const page = createEmptyPage("Preview");
+    page.nodes.push({
+      id: "ground-1", reference: "GND1", value: "", symbolId: "ground",
+      x: 20, y: 30, mirrored: false, rotation: 0,
+    });
+    const { container, root, rerender } = renderCanvas({
+      page, placementSymbol: groundSymbol, typography: { family: "serif", scale: 1.25 },
+    });
+    await hoverAt(container.querySelector("svg.schematic-canvas")!, 240, 180);
+    const label = container.querySelector(".placement-ghost .component-reference")!;
+    expect(label.getAttribute("font-family")).toBe(DEFAULT_SERIF_FONT_STACK);
+    expect(label.querySelector('[data-rich-role="base"]')?.textContent).toBe("GND");
+    expect(label.querySelector('[data-rich-role="subscript"]')?.textContent).toBe("2");
+    rerender({ placementSymbol: { ...groundSymbol, referenceLabel: false } });
+    expect(container.querySelector(".placement-ghost .component-reference")).toBeNull();
     root.unmount();
   });
 
@@ -300,6 +341,47 @@ describe("canvas interactions", () => {
     );
     root.unmount();
     container.remove();
+  });
+
+  it("docks view controls, keeps the scale when panels resize, and resets without letterboxing", () => {
+    let resize!: (entries: { contentRect: { width: number; height: number } }[]) => void;
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: typeof resize) { resize = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    const viewControlsHost = document.createElement("div");
+    const { container, root } = renderCanvas({ viewControlsHost });
+    try {
+      const svg = container.querySelector("svg.schematic-canvas")!;
+      const zoom = viewControlsHost.querySelector<HTMLButtonElement>('[aria-label="Reset zoom to 100%"]')!;
+      const click = (label: string) => flushSync(() =>
+        viewControlsHost.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click());
+      expect(container.querySelector(".canvas-controls")).toBeNull();
+      expect(zoom.textContent).toBe("300%");
+      click("Zoom in");
+      expect(zoom.textContent).toBe("360%");
+      flushSync(() => resize([{ contentRect: { width: 1000, height: 400 } }]));
+      expect(zoom.textContent).toBe("360%");
+      click("Zoom out");
+      expect(zoom.textContent).toBe("300%");
+      flushSync(() => zoom.click());
+      expect(zoom.textContent).toBe("100%");
+      expect(svg.getAttribute("viewBox")).toBe("0 0 2000 800");
+      flushSync(() => resize([{ contentRect: { width: 600, height: 400 } }]));
+      expect(zoom.textContent).toBe("100%");
+      flushSync(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "0", metaKey: true })));
+      expect(svg.getAttribute("viewBox")).toBe("0 0 1200 800");
+      expect(svg.querySelector("pattern circle")).not.toBeNull();
+      click("Grid");
+      expect(svg.querySelector("pattern")).toBeNull();
+      flushSync(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "g" })));
+      expect(svg.querySelector("pattern circle")).not.toBeNull();
+    } finally {
+      root.unmount();
+      vi.unstubAllGlobals();
+    }
+    expect(viewControlsHost.children).toHaveLength(0);
   });
 
   it("supports direct wheel zoom and F fit without a modifier key", async () => {
@@ -439,6 +521,121 @@ describe("canvas interactions", () => {
       startAnchor: { deviceId: "r1", pinId: "2" },
       endAnchor: { deviceId: "r2", pinId: "1" },
     });
+    root.unmount();
+  });
+
+  it("does not carry an unfinished wire or drag across tools, pages or cancellation", async () => {
+    const onAddWire = vi.fn();
+    const onMoveSelected = vi.fn();
+    const page = createEmptyPage("Source");
+    addResistor(page, "r1", 100, 100);
+    const { container, root, rerender } = renderCanvas({ page, tool: "wire", onAddWire, onMoveSelected });
+    const svg = container.querySelector(".schematic-canvas")!;
+    const start = () => flushSync(() => svg.dispatchEvent(pointerEvent("pointerdown", 120, 180)));
+    start();
+    expect(container.querySelector(".wire-draft")).not.toBeNull();
+    rerender({ tool: "select" });
+    await hoverAt(svg, 200, 300);
+    expect(container.querySelector(".wire-draft")).toBeNull();
+    const node = container.querySelector(".component-node")!;
+    flushSync(() => node.dispatchEvent(pointerEvent("pointerdown", 100, 100)));
+    await hoverAt(svg, 220, 160);
+    rerender({ page: createEmptyPage("Destination"), tool: "select" });
+    flushSync(() => svg.dispatchEvent(pointerEvent("pointerup", 220, 160)));
+    expect(onMoveSelected).not.toHaveBeenCalled();
+    rerender({ tool: "wire" });
+    start();
+    expect(container.querySelector(".wire-draft")).not.toBeNull();
+    flushSync(() => svg.dispatchEvent(pointerEvent("pointercancel", 220, 160)));
+    expect(container.querySelector(".wire-draft")).toBeNull();
+    start();
+    rerender({ page: createEmptyPage("Another") });
+    expect(container.querySelector(".wire-draft")).toBeNull();
+    start();
+    flushSync(() => svg.dispatchEvent(pointerEvent("pointerdown", 230, 70, { button: 2 })));
+    flushSync(() => svg.dispatchEvent(pointerEvent("contextmenu", 230, 70, { button: 2 })));
+    flushSync(() => svg.dispatchEvent(pointerEvent("pointerup", 230, 70, { button: 2 })));
+    expect(container.querySelector(".wire-draft")).toBeNull();
+    expect(onAddWire).not.toHaveBeenCalled();
+    root.unmount();
+  });
+
+  it("focuses the exact offscreen ERC pin and starts its wire without a second start click", async () => {
+    const onAddWire = vi.fn();
+    const page = createEmptyPage("ERC focus");
+    addResistor(page, "r1", 900, 1500);
+    const diagnosticPin = { deviceId: "r1", pinId: "2" };
+    const { container, root, rerender } = renderCanvas({ page, onAddWire, diagnosticPin });
+    const svg = container.querySelector(".schematic-canvas")!;
+    const [x, y, width, height] = svg.getAttribute("viewBox")!.split(" ").map(Number);
+    expect(x! + width! / 2).toBeCloseTo(900);
+    expect(y! + height! / 2).toBeCloseTo(1520);
+    expect(container.querySelector(".diagnostic-pin")?.getAttribute("aria-label")).toBe("R1 pin 2");
+    expect(container.querySelector(".wire-draft")).toBeNull();
+    rerender({ tool: "wire" });
+    await hoverAt(svg, 1020, 1600);
+    expect(container.querySelector(".wire-draft circle")?.getAttribute("cy")).toBe("1520");
+    flushSync(() => svg.dispatchEvent(pointerEvent("pointerdown", 1020, 1600)));
+    expect(onAddWire).toHaveBeenCalledOnce();
+    expect(onAddWire.mock.calls[0]?.[1]).toEqual({ startAnchor: diagnosticPin });
+    expect(container.querySelector(".wire-draft")).toBeNull();
+    rerender({ tool: "wire", diagnosticPin: null });
+    expect(container.querySelector(".diagnostic-pin")).toBeNull();
+    expect(container.querySelector(".wire-draft")).toBeNull();
+    root.unmount();
+  });
+
+  it("shows the target pin, open end or net and branches from a selected wire midpoint", async () => {
+    const page = createEmptyPage("Branch");
+    const onAddWire = vi.fn();
+    addResistor(page, "r1", 300, 300);
+    addTestNet(page, "a", "VOUT");
+    addTestWire(page, "a", "main", [{ x: 40, y: 100 }, { x: 240, y: 100 }]);
+    addTestWire(page, "a", "branch", [{ x: 100, y: 100 }, { x: 100, y: 160 }]);
+    addTestWire(page, "b", "other", [{ x: 40, y: 210 }, { x: 240, y: 210 }]);
+    const { container, root } = renderCanvas({
+      page, tool: "wire", selection: [{ kind: "wire", id: "main" }], onAddWire,
+    });
+    const svg = container.querySelector(".schematic-canvas")!;
+    const target = () => container.querySelector(".connection-target");
+    expect(container.querySelector(".wire-segment-handle")).toBeNull();
+    await hoverAt(svg, 141, 102);
+    expect(target()?.getAttribute("data-kind")).toBe("wire");
+    expect(target()?.textContent).toBe("VOUT");
+    expect(container.querySelectorAll(".wire-group.is-net-highlighted")).toHaveLength(2);
+    const line = container.querySelector(".wire-hit")!;
+    flushSync(() => line.dispatchEvent(pointerEvent("pointerdown", 140, 100)));
+    await hoverAt(svg, 280, 180);
+    expect(target()?.getAttribute("data-kind")).toBe("open");
+    expect(container.querySelectorAll(".wire-group.is-net-highlighted")).toHaveLength(0);
+    await hoverAt(svg, 299, 282);
+    expect(target()?.getAttribute("data-kind")).toBe("pin");
+    expect(target()?.textContent).toBe("R1 · 1");
+    flushSync(() => svg.dispatchEvent(pointerEvent("pointerdown", 299, 282)));
+    expect(onAddWire.mock.calls[0]?.[1]).toEqual({ endAnchor: { deviceId: "r1", pinId: "1" } });
+    expect(onAddWire.mock.calls[0]?.[2]).toEqual([{ x: 140, y: 100 }]);
+    root.unmount();
+  });
+
+  it("only previews and joins distinct networks and uses the same exact crossing on click", async () => {
+    const page = createEmptyPage("Junction");
+    const onAddJunction = vi.fn();
+    addTestWire(page, "a", "h", [{ x: 40, y: 102 }, { x: 240, y: 102 }]);
+    addTestWire(page, "a", "same", [{ x: 80, y: 20 }, { x: 80, y: 240 }]);
+    addTestWire(page, "b", "v", [{ x: 163, y: 20 }, { x: 163, y: 240 }]);
+    const { container, root } = renderCanvas({ page, tool: "junction", onAddJunction });
+    const svg = container.querySelector(".schematic-canvas")!;
+    for (const [x, y] of [[20, 20], [100, 102], [80, 102]] as const) {
+      await hoverAt(svg, x, y);
+      expect(container.querySelector(".connection-target")).toBeNull();
+      flushSync(() => svg.dispatchEvent(pointerEvent("pointerdown", x, y)));
+    }
+    expect(onAddJunction).not.toHaveBeenCalled();
+    await hoverAt(svg, 160, 100);
+    const target = container.querySelector('.connection-target[data-kind="junction"]');
+    expect(target?.getAttribute("transform")).toContain("translate(163 102)");
+    flushSync(() => svg.dispatchEvent(pointerEvent("pointerdown", 160, 100)));
+    expect(onAddJunction).toHaveBeenCalledExactlyOnceWith({ x: 163, y: 102 });
     root.unmount();
   });
 
@@ -796,6 +993,26 @@ describe("canvas interactions", () => {
     root.unmount();
   });
 
+  it("pans from a selected segment handle with Space without committing a wire edit", async () => {
+    const page = createEmptyPage("Pan");
+    addTestWire(page, "a", "w", [{ x: 40, y: 100 }, { x: 240, y: 100 }]);
+    const onUpdateWire = vi.fn();
+    const { container, root } = renderCanvas({
+      page, selection: [{ kind: "wire", id: "w" }], onUpdateWire,
+    });
+    const svg = container.querySelector(".schematic-canvas")!;
+    const before = svg.getAttribute("viewBox");
+    const handle = container.querySelector(".wire-segment-handle")!;
+    flushSync(() => window.dispatchEvent(new KeyboardEvent("keydown", { code: "Space" })));
+    flushSync(() => handle.dispatchEvent(pointerEvent("pointerdown", 140, 100)));
+    await hoverAt(svg, 140, 160);
+    flushSync(() => svg.dispatchEvent(pointerEvent("pointerup", 140, 160)));
+    flushSync(() => window.dispatchEvent(new KeyboardEvent("keyup", { code: "Space" })));
+    expect(svg.getAttribute("viewBox")).not.toBe(before);
+    expect(onUpdateWire).not.toHaveBeenCalled();
+    root.unmount();
+  });
+
   it("previews connected wire movement before a component drag is released", async () => {
     const onMoveSelected = vi.fn();
     const page = createEmptyPage("Live wires");
@@ -901,6 +1118,24 @@ describe("canvas interactions", () => {
     });
     const node = container.querySelector<SVGElement>('[data-node-id="r1"]')!;
     flushSync(() => node.dispatchEvent(pointerEvent("pointerdown", 100, 100)));
+    expect(onDuplicateNode).not.toHaveBeenCalled();
+    root.unmount();
+  });
+
+  it("drops a pending duplicate after a pointer cancellation", async () => {
+    const page = createEmptyPage("Duplicate cancellation");
+    addResistor(page, "r1", 100, 100);
+    const onDuplicateNode = vi.fn();
+    const { container, root } = renderCanvas({ page, tool: "duplicate", onDuplicateNode });
+    const svg = container.querySelector(".schematic-canvas")!;
+    const source = container.querySelector(".component-node")!;
+    flushSync(() => source.dispatchEvent(pointerEvent("pointerdown", 100, 100)));
+    await hoverAt(svg, 160, 140);
+    expect(container.querySelector(".is-duplicate-preview")).not.toBeNull();
+    flushSync(() => svg.dispatchEvent(pointerEvent("pointercancel", 160, 140)));
+    await hoverAt(svg, 240, 160);
+    expect(container.querySelector(".is-duplicate-preview")).toBeNull();
+    flushSync(() => svg.dispatchEvent(pointerEvent("pointerdown", 240, 160)));
     expect(onDuplicateNode).not.toHaveBeenCalled();
     root.unmount();
   });
@@ -1144,6 +1379,37 @@ describe("canvas interactions", () => {
     expect(
       note.querySelector('tspan[font-style="italic"]')?.textContent,
     ).toBe("Body");
+    root.unmount();
+  });
+
+  it("uses diagram fonts across labels and editors and resets each line after a subscript", () => {
+    const page = createEmptyPage("Typography");
+    addResistor(page, "r1", 100, 100);
+    const richText = [
+      { text: "1", bold: true, italic: false, script: "subscript" as const },
+      { text: "\nBody", bold: false, italic: false, script: "normal" as const },
+    ];
+    page.annotations.push(
+      { id: "net", kind: "net", text: "VOUT", x: 40, y: 20, size: 14 },
+      { id: "text", kind: "text", text: "1\nBody", x: 40, y: 200, size: 18, richText },
+    );
+    for (const kind of ["note", "rectangle"] as const) {
+      page.shapes.push({
+        id: kind, kind, x: 20, y: 300, width: 160, height: 80,
+        rotation: 0, stroke: "#123456", fill: "#ffffff",
+        text: "1\nBody", textSize: 16, richText,
+      });
+    }
+    const { container, root } = renderCanvas({ page, typography: { family: "serif", scale: 1 } });
+    for (const name of ["component-reference", "component-value", "annotation-net", "annotation-text", "shape-text", "note-text"]) {
+      expect(container.querySelector(`.${name}`)?.getAttribute("font-family")).toBe(DEFAULT_SERIF_FONT_STACK);
+    }
+    expect(container.querySelector('.shape-text tspan[font-weight="700"]')?.textContent).toBe("1");
+    expect(container.querySelector(".shape-text > tspan:nth-child(2)")?.hasAttribute("y")).toBe(true);
+    const text = container.querySelector(".annotation-text")!;
+    expect(Number(text.children[1]?.getAttribute("y"))).toBeCloseTo(221.6);
+    flushSync(() => text.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+    expect(container.querySelector<HTMLElement>(".canvas-rich-inline-editor")?.style.fontSize).toBe("18px");
     root.unmount();
   });
 

@@ -5,6 +5,6 @@ export interface DeviceActions {
   remove: () => void;
 }
 export interface LibraryActions {
-  saveAll: () => Promise<boolean>;
+  saveAll: (editorDirty: boolean) => Promise<boolean>;
   command: (command: string) => void;
 }

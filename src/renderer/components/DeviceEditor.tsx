@@ -1,6 +1,8 @@
 import { AlertDialog, Button, Checkbox, TextField, ownsShortcut } from "../ui";
 import { FilterSelect } from "./FilterSelect";
-import { SvgArtworkEditor, svgArtworkPreview } from "./SvgArtworkEditor";
+import { SvgArtworkEditor } from "./SvgArtworkEditor";
+import { measureSvgParts, readSvg, removeSvgParts, svgArtworkPreview, transformSvgParts, type SvgPart } from "./deviceSvg";
+import "./deviceEditor.css";
 import type { DeviceActions } from "../deviceWorkspace";
 import React, {
   useCallback,
@@ -15,13 +17,13 @@ import {
   arcPath,
   defaultLabelAnchors,
   deviceShapeBounds,
-  labelBoundsForArtwork,
+  unionBoxes,
   moveShape,
   nextPinId,
   nextShapeId,
   scaleShape,
   snapArtworkShape,
-  selectionBoxForArtwork,
+  artworkFullBounds,
   serializeDeviceArtwork,
   snapPinToFrame,
   validateDeviceArtwork,
@@ -29,6 +31,7 @@ import {
   type DeviceBox,
   type DeviceFrame,
 } from "../../core/deviceArtwork";
+import { sameDeviceRecord } from "../../core/deviceLibraryRegistry";
 import { sha256Hex } from "../../core/hash";
 import { Icon, type IconName } from "./Icons";
 
@@ -45,8 +48,22 @@ type EditorTool =
 
 type ResizeHandle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
 
+interface DeviceProperties {
+  title: string;
+  category: string;
+  keywordsText: string;
+  frameWidth: number;
+  frameHeight: number;
+  electrical: boolean;
+  palette: boolean;
+  spicePrefix: string;
+  spiceDefault: string;
+  spiceSupported: boolean;
+}
+
 interface Snapshot {
-  svgBody?: string;
+  properties: DeviceProperties;
+  svgBody: string;
   shapes: DeviceArtworkShape[];
   pins: DeviceLibraryPin[];
 }
@@ -57,18 +74,40 @@ interface HistoryState {
   future: Snapshot[];
 }
 
-interface Selection {
-  kind: "shape" | "pin";
-  id: string;
+interface ArtworkSelection {
+  kind: "art";
+  shapeIds: string[];
+  svg: number[];
+}
+type Selection = ArtworkSelection | { kind: "pin"; id: string } | null;
+
+const emptyArtwork: ArtworkSelection = { kind: "art", shapeIds: [], svg: [] };
+function selectedItem(id: string): ArtworkSelection {
+  return { ...emptyArtwork, shapeIds: [id] };
+}
+
+function toggleItem<T>(items: T[], item: T) {
+  return items.includes(item) ? items.filter(id => id !== item) : [...items, item];
+}
+
+function artworkCount(items: ArtworkSelection) {
+  return items.shapeIds.length + items.svg.length;
+}
+
+function selectionBounds(art: ArtworkSelection, shapes: DeviceArtworkShape[], parts: SvgPart[]) {
+  return unionBoxes([
+    ...shapes.filter(shape => art.shapeIds.includes(shape.id)).map(deviceShapeBounds),
+    ...parts.filter((_, index) => art.svg.includes(index)).map(part => part.bounds),
+  ]);
 }
 
 interface DragState {
-  mode: "create" | "move" | "resize" | "pin";
+  mode: "create" | "move" | "resize" | "pin" | "marquee";
   start: Point;
   original: Snapshot;
   tool?: EditorTool;
-  shapeId?: string;
-  shapeIds?: string[];
+  art?: ArtworkSelection;
+  bounds?: DeviceBox;
   pinId?: string;
   handle?: ResizeHandle;
 }
@@ -82,6 +121,10 @@ interface DeviceEditorProps {
   artworkLocked: boolean;
   onSave: (record: DeviceLibraryRecord) => void;
   onCancel: () => void;
+  saving?: boolean | undefined;
+  saveError?: string | undefined;
+  onPlace?: (() => void) | undefined;
+  onExportFailed?: (() => void) | undefined;
 }
 
 const DIRECTION_LABELS: Record<SymbolSide, string> = {
@@ -93,14 +136,14 @@ const DIRECTION_LABELS: Record<SymbolSide, string> = {
 
 const TOOLS: { tool: EditorTool; label: string; title: string; icon: IconName }[] = [
   { tool: "select", label: "Select", title: "Select and move shapes (V)", icon: "select" },
-  { tool: "line", label: "Line", title: "Draw a line", icon: "line" },
+  { tool: "line", label: "Line", title: "Draw a line (L)", icon: "line" },
   { tool: "polyline", label: "Poly", title: "Draw connected lines; finish with Enter", icon: "polyline" },
-  { tool: "rect", label: "Rect", title: "Draw a rectangle", icon: "rectangle" },
-  { tool: "circle", label: "Circle", title: "Draw a circle", icon: "circle" },
+  { tool: "rect", label: "Rect", title: "Draw a rectangle (R)", icon: "rectangle" },
+  { tool: "circle", label: "Circle", title: "Draw a circle (C)", icon: "circle" },
   { tool: "ellipse", label: "Ellipse", title: "Draw an ellipse", icon: "ellipse" },
   { tool: "arc", label: "Arc", title: "Draw an arc from a center point", icon: "arc" },
-  { tool: "text", label: "Text", title: "Add a text label", icon: "text" },
-  { tool: "pin", label: "Pin", title: "Add a pin on the nearest frame edge", icon: "pin" },
+  { tool: "text", label: "Text", title: "Add a text label (T)", icon: "text" },
+  { tool: "pin", label: "Pin", title: "Place pins on the 10-unit grid (P)", icon: "pin" },
 ];
 
 const TOOL_GROUPS: { label: string; tools: EditorTool[] }[] = [
@@ -212,11 +255,11 @@ function createShapeFromDrag(
   }
 }
 
-function hitShape(shape: DeviceArtworkShape) {
+function hitShape(shape: DeviceArtworkShape, pixelsPerUnit: number) {
   const common = {
     "data-shape-id": shape.id,
     stroke: "transparent",
-    strokeWidth: Math.max(8, (shape.strokeWidth ?? 1.6) + 6),
+    strokeWidth: (shape.strokeWidth ?? 1.6) + 8 / pixelsPerUnit,
     fill: "none",
     style: { pointerEvents: "stroke" as const },
   };
@@ -308,17 +351,20 @@ function NumericField({
   min?: number;
   max?: number;
 }) {
+  const [draft, setDraft] = useState<string | null>(null);
   return (
     <label className="device-editor-field">
       <span>{label}</span>
       <TextField.Root
         type="number"
-        value={Number.isFinite(value) ? value : 0}
+        value={draft ?? value}
+        onBlur={() => setDraft(null)}
         step={step}
         min={min}
         max={max}
         onChange={(event) => {
-          const next = Number(event.target.value);
+          if (event.target === document.activeElement) setDraft(event.target.value);
+          const next = event.target.valueAsNumber;
           if (Number.isFinite(next)) {
             onChange(next);
           }
@@ -326,6 +372,27 @@ function NumericField({
       />
     </label>
   );
+}
+
+function MoveArtwork({ onMove, all }: { onMove: (offset: Point) => void; all: boolean }) {
+  const [offset, setOffset] = useState({ x: "", y: "" });
+  return <details className="device-editor-advanced">
+    <summary>Move by</summary>
+    <div className="device-editor-row">
+      {(["x", "y"] as const).map(axis => (
+        <label className="device-editor-field" key={axis}>
+          <span>{axis.toUpperCase()}</span>
+          <TextField.Root type="number" value={offset[axis]} placeholder="0"
+            aria-label={"Move " + (all ? "all" : "selected") + " artwork " + axis.toUpperCase()}
+            onChange={event => setOffset({ ...offset, [axis]: event.target.value })} />
+        </label>
+      ))}
+    </div>
+    <Button type="button" onClick={() => {
+      onMove({ x: Math.round(Number(offset.x)), y: Math.round(Number(offset.y)) });
+      setOffset({ x: "", y: "" });
+    }}>Move selected artwork</Button>
+  </details>;
 }
 
 function shapeLabel(shape: DeviceArtworkShape): string {
@@ -352,54 +419,65 @@ export function DeviceEditor({
   mode,
   artworkLocked,
   onSave,
-  onCancel, actions, onDirty, savedRecord,
+  onCancel, actions, onDirty, savedRecord, saving, saveError, onPlace, onExportFailed,
 }: DeviceEditorProps) {
   const initialCenter = {
     x: initial.frame.x + initial.frame.width / 2,
     y: initial.frame.y + initial.frame.height / 2,
   };
-  const initialShapes = initial.artwork.shapes ?? [];
-  const initialPins = initial.pins.map((pin) => ({
-    ...pin,
-    x: pin.x + initialCenter.x,
-    y: pin.y + initialCenter.y,
-  }));
-  const [history, setHistory] = useState<HistoryState>({
+  // Pins always use offsets from the frame center. SVG and primitive geometry
+  // stay in the original viewBox, even when that origin is asymmetric.
+  const [history, setHistory] = useState<HistoryState>(() => ({
     past: [],
-    present: { shapes: initialShapes, pins: initialPins, ...(artworkLocked ? { svgBody: initial.artwork.baseBody ?? initial.artwork.body } : {}) },
+    present: {
+      shapes: initial.artwork.shapes ?? [], pins: initial.pins,
+      svgBody: artworkLocked ? initial.artwork.baseBody ?? initial.artwork.body : "",
+      properties: {
+        title: initial.title, category: initial.category, keywordsText: initial.keywords.join(", "),
+        frameWidth: initial.frame.width, frameHeight: initial.frame.height,
+        electrical: initial.electrical, palette: initial.palette,
+        spicePrefix: initial.spice.prefix, spiceDefault: initial.spice.defaultValue,
+        spiceSupported: initial.spice.supported,
+      },
+    },
     future: [],
-  });
+  }));
+  const { title, category, keywordsText, frameWidth, frameHeight, electrical, palette,
+    spicePrefix, spiceDefault, spiceSupported } = history.present.properties;
+  const historyInput = useRef<Element | null>(null);
+  const reservedPins = useRef([...initial.pins]);
+  const [pinHover, setPinHover] = useState<Point | null>(null);
+  const [marquee, setMarquee] = useState<DeviceBox | null>(null);
+  const [svgError, setSvgError] = useState("");
+  const [inspectorRevision, setInspectorRevision] = useState(0);
+  const [parts, setParts] = useState<SvgPart[]>([]);
+  const [submitted, setSubmitted] = useState<{ fingerprint: string; leave: boolean; record: DeviceLibraryRecord } | null>(null);
   const [preview, setPreview] = useState<Snapshot | null>(null);
   const previewRef = useRef<Snapshot | null>(null);
   const [tool, setTool] = useState<EditorTool>("select");
-  const [svgSelection, setSvgSelection] = useState(-1);
-  const [selection, setSelection] = useState<Selection | null>(null);
-  const [selectedShapeIds, setSelectedShapeIds] = useState<string[]>([]);
+  const [selection, setSelection] = useState<Selection>(null);
   const [pendingPolyline, setPendingPolyline] = useState<Point[]>([]);
-  const [title, setTitle] = useState(initial.title);
-  const [category, setCategory] = useState(initial.category);
-  const [keywordsText, setKeywordsText] = useState(initial.keywords.join(", "));
-  const [frameWidth, setFrameWidth] = useState(initial.frame.width);
-  const [frameHeight, setFrameHeight] = useState(initial.frame.height);
-  const [electrical, setElectrical] = useState(initial.electrical);
-  const [palette, setPalette] = useState(initial.palette);
-  const [spicePrefix, setSpicePrefix] = useState(initial.spice.prefix);
-  const [spiceDefault, setSpiceDefault] = useState(initial.spice.defaultValue);
-  const [spiceSupported, setSpiceSupported] = useState(initial.spice.supported);
+  const selected = selection?.kind === "art" ? selection : emptyArtwork;
+  const selectedCount = artworkCount(selected);
+  const selectedIndex = selectedCount === 1 ? selected.svg[0] ?? -1 : -1;
   const [errors, setErrors] = useState<string[]>([]);
   const [confirmBack, setConfirmBack] = useState(false);
   const [pixelsPerUnit, setPixelsPerUnit] = useState(10);
   const dragRef = useRef<DragState | null>(null);
   const canvasRef = useRef<SVGSVGElement | null>(null);
+  const inspectorRef = useRef<HTMLElement | null>(null);
+  React.useLayoutEffect(() => {
+    if (inspectorRef.current) inspectorRef.current.scrollTop = 0;
+  }, [selection, saveError, errors.length]);
 
   const frame = useMemo<DeviceFrame>(
     () => ({
-      x: -frameWidth / 2,
-      y: -frameHeight / 2,
+      x: initialCenter.x - frameWidth / 2,
+      y: initialCenter.y - frameHeight / 2,
       width: frameWidth,
       height: frameHeight,
     }),
-    [frameHeight, frameWidth],
+    [frameHeight, frameWidth, initialCenter.x, initialCenter.y],
   );
 
   useEffect(() => {
@@ -430,21 +508,19 @@ export function DeviceEditor({
     };
   }, [frame.height, frame.width]);
   const snapshot = preview ?? history.present;
-  const draftFingerprint = JSON.stringify({
-    artwork: history.present,
-    title,
-    category,
-    keywordsText,
-    frameWidth,
-    frameHeight,
-    electrical,
-    palette,
-    spicePrefix,
-    spiceDefault,
-    spiceSupported,
-  });
+  const svgParts = useMemo(() => snapshot.svgBody ? readSvg(snapshot.svgBody).parts : [], [snapshot.svgBody]);
+  const svgMarkup = useMemo(() => svgArtworkPreview(snapshot.svgBody, selected.svg),
+    [snapshot.svgBody, selected.svg]);
+  React.useLayoutEffect(() => {
+    const canvas = canvasRef.current;
+    if (canvas && snapshot.svgBody) setParts(measureSvgParts(canvas));
+    else setParts([]);
+  }, [snapshot.svgBody]);
+
+  const draftFingerprint = JSON.stringify(history.present);
   const [savedFingerprint, setSavedFingerprint] = useState(draftFingerprint);
-  const isDirty = draftFingerprint !== savedFingerprint;
+  const isDirty = draftFingerprint !== savedFingerprint || Boolean(saveError || svgError) || pendingPolyline.length > 0;
+  const selectedBounds = selectionBounds(selected, snapshot.shapes, parts);
   const updatePreview = (next: Snapshot) => {
     previewRef.current = next;
     setPreview(next);
@@ -460,26 +536,47 @@ export function DeviceEditor({
   const gridLabelSize = Math.min(10 / pixelsPerUnit, frame.height * 0.06);
   const pinTick = 7 / pixelsPerUnit;
   const snap = (value: number): number => snapValue(value, 1);
-  const selectedShape =
-    selection?.kind === "shape" && selectedShapeIds.length <= 1
-      ? snapshot.shapes.find((shape) => shape.id === selection.id) ?? null
-      : null;
-  const selectedPin =
-    selection?.kind === "pin"
-      ? snapshot.pins.find((pin) => pin.id === selection.id) ?? null
-      : null;
+  const selectedShape = selectedCount === 1
+    ? snapshot.shapes.find(shape => shape.id === selected.shapeIds[0]) : undefined;
+  const selectedPin = selection?.kind === "pin"
+    ? snapshot.pins.find(pin => pin.id === selection.id) : undefined;
+  const selectedPart = svgParts[selectedIndex];
 
-  const commit = useCallback((next: Snapshot) => {
-    setHistory((current) => ({
-      past: [...current.past, current.present],
+  const commit = useCallback((next: Snapshot, field = false) => {
+    const input = field && document.activeElement instanceof HTMLInputElement ? document.activeElement : null;
+    const continued = input && input === historyInput.current;
+    historyInput.current = input;
+    setHistory(current => ({
+      past: continued ? current.past : [...current.past.slice(-99), current.present],
       present: next,
       future: [],
     }));
+    setErrors([]);
     previewRef.current = null;
     setPreview(null);
   }, []);
 
+  const editProperties = (patch: Partial<DeviceProperties>) => {
+    commit({ ...history.present, properties: { ...history.present.properties, ...patch } }, true);
+  };
+
+  const resetGesture = useCallback(() => {
+    historyInput.current = null;
+    dragRef.current = null;
+    previewRef.current = null;
+    setPreview(null);
+    setMarquee(null);
+    setPinHover(null);
+    setErrors([]);
+  }, []);
+
+  const discardInvalidField = useCallback(() => {
+    setSvgError("");
+    setInspectorRevision(value => value + 1);
+  }, []);
   const undo = useCallback(() => {
+    resetGesture();
+    if (svgError) { discardInvalidField(); return; }
     setHistory((current) => {
       const previous = current.past.at(-1);
       if (!previous) {
@@ -491,11 +588,11 @@ export function DeviceEditor({
         future: [current.present, ...current.future],
       };
     });
-    previewRef.current = null;
-    setPreview(null);
-  }, []);
+  }, [discardInvalidField, resetGesture, svgError]);
 
   const redo = useCallback(() => {
+    if (svgError) return;
+    resetGesture();
     setHistory((current) => {
       const next = current.future[0];
       if (!next) {
@@ -507,9 +604,21 @@ export function DeviceEditor({
         future: current.future.slice(1),
       };
     });
-    previewRef.current = null;
-    setPreview(null);
-  }, []);
+  }, [resetGesture, svgError]);
+
+  // A removed SVG element can shift every following index. Never carry a
+  // stale selection across structural history changes.
+  React.useLayoutEffect(() => {
+    setSelection(null);
+  }, [svgParts.length]);
+  React.useLayoutEffect(() => {
+    setSelection(current => {
+      if (current?.kind === "pin" && !history.present.pins.some(pin => pin.id === current.id)) return null;
+      if (current?.kind === "art" && current.shapeIds.some(id =>
+        !history.present.shapes.some(shape => shape.id === id))) return null;
+      return current;
+    });
+  }, [history.present.shapes, history.present.pins]);
 
   const pointFromEvent = useCallback(
     (event: React.PointerEvent<SVGSVGElement> | React.MouseEvent<SVGSVGElement>): Point => {
@@ -535,46 +644,45 @@ export function DeviceEditor({
   const updateShape = (shape: DeviceArtworkShape) => {
     commit({
       ...snapshot,
-      shapes: snapshot.shapes.map((candidate) =>
-        candidate.id === shape.id ? snapArtworkShape(shape) : candidate,
-      ),
-    });
+      shapes: snapshot.shapes.map(candidate => candidate.id === shape.id ? snapArtworkShape(shape) : candidate),
+    }, true);
   };
 
   const updatePin = (pin: DeviceLibraryPin) => {
-    const previous = snapshot.pins.find(candidate => candidate.id === pin.id);
-    const gridded = previous && (previous.x !== pin.x || previous.y !== pin.y)
-      ? { ...pin, x: snapValue(pin.x, 10), y: snapValue(pin.y, 10) }
-      : pin;
     commit({
       ...snapshot,
-      pins: snapshot.pins.map((candidate) =>
-        candidate.id === pin.id ? gridded : candidate,
-      ),
-    });
+      pins: snapshot.pins.map(original => original.id === pin.id ? {
+        ...pin,
+        x: original.x === pin.x ? pin.x : snapValue(pin.x, 10),
+        y: original.y === pin.y ? pin.y : snapValue(pin.y, 10),
+      } : original),
+    }, true);
   };
 
   const deleteSelection = useCallback(() => {
-    if (!selection) {
-      return;
-    }
-    if (selection.kind === "shape") {
-      const ids = selectedShapeIds.length ? selectedShapeIds : [selection.id];
+    if (!selection || svgError || saving) return;
+    const current = history.present;
+    if (selection.kind === "art") {
       commit({
-        ...history.present,
-        shapes: history.present.shapes.filter(
-          (shape) => !ids.includes(shape.id),
-        ),
+        ...current,
+        shapes: current.shapes.filter(shape => !selection.shapeIds.includes(shape.id)),
+        svgBody: selection.svg.length ? removeSvgParts(current.svgBody, selection.svg) : current.svgBody,
       });
     } else {
-      commit({
-        ...history.present,
-        pins: history.present.pins.filter((pin) => pin.id !== selection.id),
-      });
+      commit({ ...current, pins: current.pins.filter(pin => pin.id !== selection.id) });
     }
     setSelection(null);
-    setSelectedShapeIds([]);
-  }, [commit, history.present, selection, selectedShapeIds]);
+  }, [commit, history.present, selection, svgError, saving]);
+
+  const selectAll = useCallback(() => {
+    if (svgError) return;
+    setTool("select");
+    setPendingPolyline([]);
+    const art: ArtworkSelection = {
+      kind: "art", shapeIds: history.present.shapes.map(shape => shape.id), svg: svgParts.map((_, index) => index),
+    };
+    setSelection(artworkCount(art) ? art : null);
+  }, [history.present.shapes, svgParts, svgError]);
 
   const finishPolyline = useCallback(() => {
     if (pendingPolyline.length < 2) {
@@ -590,14 +698,26 @@ export function DeviceEditor({
       ],
     });
     setPendingPolyline([]);
-    setSelection({ kind: "shape", id });
+    setSelection(selectedItem(id));
     setTool("select");
   }, [commit, history.present, pendingPolyline]);
 
+  const snapContact = (point: Point) => snapPinToFrame(
+    { x: point.x - initialCenter.x, y: point.y - initialCenter.y },
+    { ...frame, x: -frame.width / 2, y: -frame.height / 2 },
+  );
+
   const addPin = (point: Point) => {
-    const snapped = snapPinToFrame(point, frame);
-    const id = nextPinId(history.present.pins);
-    const label = String(history.present.pins.length + 1);
+    const snapped = snapContact(point);
+    if (snapshot.pins.some(pin => pin.x === snapped.x && pin.y === snapped.y)) {
+      setErrors(["A pin already occupies this contact."]);
+      return;
+    }
+    const id = nextPinId(reservedPins.current);
+    const used = new Set(history.present.pins.flatMap(pin => [pin.key, pin.name]));
+    let next = 1;
+    while (used.has(String(next))) next++;
+    const label = String(next);
     const pin: DeviceLibraryPin = {
       id,
       key: label,
@@ -608,12 +728,14 @@ export function DeviceEditor({
       x: snapped.x,
       y: snapped.y,
     };
+    // A removed pin can still be referenced by an open project. A newly
+    // created contact must not acquire that pin's identity on refresh.
+    reservedPins.current.push(pin);
     commit({
       ...history.present,
       pins: [...history.present.pins, pin],
     });
     setSelection({ kind: "pin", id });
-    setTool("select");
   };
 
   const addText = (point: Point) => {
@@ -633,7 +755,7 @@ export function DeviceEditor({
         },
       ],
     });
-    setSelection({ kind: "shape", id });
+    setSelection(selectedItem(id));
     setTool("select");
   };
 
@@ -654,8 +776,25 @@ export function DeviceEditor({
     };
   };
 
+  const translated = (original: Snapshot, art: ArtworkSelection, delta: Point): Snapshot => {
+    if (!delta.x && !delta.y) return original;
+    return {
+      ...original,
+      svgBody: transformSvgParts(original.svgBody, art.svg, parts, { offset: delta }),
+      shapes: original.shapes.map(shape => art.shapeIds.includes(shape.id) ? moveShape(shape, delta) : shape),
+    };
+  };
+
+  const chooseTool = useCallback((next: EditorTool) => {
+    if (svgError) return;
+    resetGesture();
+    setTool(next);
+    setPendingPolyline([]);
+    if (next !== "select") setSelection(null);
+  }, [svgError, resetGesture]);
+
   const handlePointerDown = (event: React.PointerEvent<SVGSVGElement>) => {
-    if (event.button !== 0) {
+    if (event.button !== 0 || saving || svgError) {
       return;
     }
     const rawPoint = pointFromEvent(event);
@@ -663,44 +802,35 @@ export function DeviceEditor({
     if (tool === "select") {
       const target = event.target as SVGElement;
       const handle = target.dataset.handle as ResizeHandle | undefined;
-      if (handle && selectedBounds && selection?.kind === "shape") {
-        startDrag(
-          event,
-          {
-            mode: "resize",
-            shapeId: selection.id,
-            shapeIds: selectedShapeIds.length ? selectedShapeIds : [selection.id],
-            handle,
-          },
-          point,
-        );
+
+      if (handle && selectedBounds && selectedCount) {
+        startDrag(event, { mode: "resize", art: selected, bounds: selectedBounds, handle }, point);
         return;
       }
       const pinId = target.dataset.pinId;
       if (pinId) {
-        setSelectedShapeIds([]);
         setSelection({ kind: "pin", id: pinId });
         startDrag(event, { mode: "pin", pinId }, point);
         return;
       }
       const shapeId = target.dataset.shapeId;
-      if (shapeId) {
+      const index = target.closest<SVGElement>("[data-svg-element]")?.dataset.svgElement;
+      if (shapeId || index !== undefined) {
         if (event.shiftKey) {
-          const next = selectedShapeIds.includes(shapeId)
-            ? selectedShapeIds.filter(id => id !== shapeId)
-            : [...selectedShapeIds, shapeId];
-          setSelectedShapeIds(next);
-          setSelection(next.length ? { kind: "shape", id: next[0]! } : null);
+          const art = shapeId
+            ? { ...selected, shapeIds: toggleItem(selected.shapeIds, shapeId) }
+            : { ...selected, svg: toggleItem(selected.svg, Number(index)) };
+          setSelection(artworkCount(art) ? art : null);
           return;
         }
-        const ids = selectedShapeIds.includes(shapeId) ? selectedShapeIds : [shapeId];
-        setSelectedShapeIds(ids);
-        setSelection({ kind: "shape", id: shapeId });
-        startDrag(event, { mode: "move", shapeId, shapeIds: ids }, point);
+        const included = shapeId ? selected.shapeIds.includes(shapeId) : selected.svg.includes(Number(index));
+        const art = included ? selected : shapeId ? selectedItem(shapeId) : { ...emptyArtwork, svg: [Number(index)] };
+        setSelection(art);
+        startDrag(event, { mode: "move", art }, point);
         return;
       }
-      setSelection(null);
-      setSelectedShapeIds([]);
+      if (!event.shiftKey) setSelection(null);
+      startDrag(event, { mode: "marquee", art: event.shiftKey ? selected : emptyArtwork }, point);
       return;
     }
     if (tool === "pin") {
@@ -721,6 +851,7 @@ export function DeviceEditor({
   const handlePointerMove = (event: React.PointerEvent<SVGSVGElement>) => {
     const drag = dragRef.current;
     if (!drag) {
+      if (tool === "pin") setPinHover(snapContact(pointFromEvent(event)));
       return;
     }
     const rawPoint = pointFromEvent(event);
@@ -739,31 +870,26 @@ export function DeviceEditor({
       );
       return;
     }
-    if (drag.mode === "move" && drag.shapeId) {
-      const delta = {
-        x: snap(point.x - drag.start.x),
-        y: snap(point.y - drag.start.y),
+    if (drag.mode === "marquee" && drag.art) {
+      const box = normalizeBox(drag.start, point);
+      setMarquee(box);
+      const inside = (bounds: DeviceBox) => bounds.x >= box.x && bounds.y >= box.y &&
+        bounds.x + bounds.width <= box.x + box.width && bounds.y + bounds.height <= box.y + box.height;
+      const shapeIds = drag.original.shapes.filter(shape => inside(deviceShapeBounds(shape))).map(shape => shape.id);
+      const svg = parts.flatMap(({ bounds }, index) => inside(bounds) ? [index] : []);
+      const art: ArtworkSelection = {
+        kind: "art", shapeIds: [...new Set([...drag.art.shapeIds, ...shapeIds])], svg: [...new Set([...drag.art.svg, ...svg])],
       };
-      updatePreview({
-        ...drag.original,
-        shapes: drag.original.shapes.map((shape) =>
-          (drag.shapeIds ?? [drag.shapeId]).includes(shape.id) ? moveShape(shape, delta) : shape,
-        ),
-      });
+      setSelection(artworkCount(art) ? art : null);
       return;
     }
-    if (drag.mode === "resize" && drag.shapeId && drag.handle) {
-      const targetIds = drag.shapeIds ?? [drag.shapeId];
-      const targetShapes = drag.original.shapes.filter(candidate => targetIds.includes(candidate.id));
-      if (!targetShapes.length) {
-        return;
-      }
-      const boxes = targetShapes.map(deviceShapeBounds);
-      const left = Math.min(...boxes.map(box => box.x));
-      const top = Math.min(...boxes.map(box => box.y));
-      const right = Math.max(...boxes.map(box => box.x + box.width));
-      const bottom = Math.max(...boxes.map(box => box.y + box.height));
-      const bounds = { x: left, y: top, width: right - left, height: bottom - top };
+    if (drag.mode === "move" && drag.art) {
+      updatePreview(translated(drag.original, drag.art, { x: point.x - drag.start.x, y: point.y - drag.start.y }));
+      return;
+    }
+    if (drag.mode === "resize" && drag.art && drag.handle && drag.bounds) {
+      const bounds = drag.bounds;
+      const targetIds = drag.art.shapeIds;
       const anchor = {
         x: drag.handle.includes("w")
           ? bounds.x + bounds.width
@@ -798,6 +924,10 @@ export function DeviceEditor({
           : 1;
       updatePreview({
         ...drag.original,
+        svgBody: transformSvgParts(drag.original.svgBody, drag.art.svg, parts, {
+          offset: { x: anchor.x * (1 - scaleX), y: anchor.y * (1 - scaleY) },
+          scale: { x: scaleX, y: scaleY },
+        }),
         shapes: drag.original.shapes.map((candidate) =>
           targetIds.includes(candidate.id)
             ? snapArtworkShape(scaleShape(candidate, anchor, scaleX, scaleY))
@@ -807,15 +937,19 @@ export function DeviceEditor({
       return;
     }
     if (drag.mode === "pin" && drag.pinId) {
-      const snapped = snapPinToFrame(rawPoint, frame);
+      if (point.x === drag.start.x && point.y === drag.start.y) {
+        updatePreview(drag.original);
+        return;
+      }
+      const snapped = snapContact(rawPoint);
       updatePreview({
         ...drag.original,
         pins: drag.original.pins.map((pin) =>
           pin.id === drag.pinId
             ? {
                 ...pin,
-                x: snapped.x,
-                y: snapped.y,
+                x: point.x === drag.start.x ? pin.x : snapped.x,
+                y: point.y === drag.start.y ? pin.y : snapped.y,
                 direction: snapped.direction,
                 side: snapped.direction,
               }
@@ -838,6 +972,7 @@ export function DeviceEditor({
     } catch {
       // Capture is optional for synthetic and unsupported pointers.
     }
+    setMarquee(null);
     const next = previewRef.current;
     if (!next) {
       clearPreview();
@@ -847,7 +982,7 @@ export function DeviceEditor({
     if (drag.mode === "create") {
       changed = next.shapes.length !== drag.original.shapes.length;
     } else if (drag.mode === "move" || drag.mode === "resize") {
-      changed =
+      changed = next.svgBody !== drag.original.svgBody ||
         JSON.stringify(next.shapes) !== JSON.stringify(drag.original.shapes);
     } else {
       changed = JSON.stringify(next.pins) !== JSON.stringify(drag.original.pins);
@@ -857,7 +992,7 @@ export function DeviceEditor({
       if (drag.mode === "create") {
         const created = next.shapes.at(-1);
         if (created) {
-          setSelection({ kind: "shape", id: created.id });
+          setSelection(selectedItem(created.id));
         }
         setTool("select");
       }
@@ -868,7 +1003,7 @@ export function DeviceEditor({
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
-      if (ownsShortcut(event)) return;
+      if (ownsShortcut(event) || saving) return;
       if (confirmBack) {
         if (event.key === "Escape") {
           setConfirmBack(false);
@@ -902,10 +1037,7 @@ export function DeviceEditor({
       }
       if ((event.ctrlKey || event.metaKey) && key === "a" && tool === "select") {
         event.preventDefault();
-        if (snapshot.shapes.length) {
-          setSelectedShapeIds(snapshot.shapes.map(shape => shape.id));
-          setSelection({ kind: "shape", id: snapshot.shapes[0]!.id });
-        } else if (artworkLocked) setSvgSelection(-2);
+        selectAll();
         return;
       }
       if (event.key === "Delete" || event.key === "Backspace") {
@@ -922,10 +1054,11 @@ export function DeviceEditor({
       }
       if (event.key === "Escape") {
         if (dragRef.current) {
-          dragRef.current = null;
-          clearPreview();
-        } else if (pendingPolyline.length > 0) {
-          setPendingPolyline([]);
+          resetGesture();
+        } else if (svgError) {
+          discardInvalidField();
+        } else if (tool !== "select" || pendingPolyline.length) {
+          chooseTool("select");
         } else if (selection) {
           setSelection(null);
         } else {
@@ -936,19 +1069,11 @@ export function DeviceEditor({
         return;
       }
       if (!event.ctrlKey && !event.metaKey && !event.altKey) {
-        if (key === "v") {
-          setTool("select");
-        } else if (key === "l") {
-          setTool("line");
-        } else if (key === "r") {
-          setTool("rect");
-        } else if (key === "c") {
-          setTool("circle");
-        } else if (key === "t") {
-          setTool("text");
-        } else if (key === "p") {
-          setTool("pin");
-        }
+        const keys: Record<string, EditorTool> = {
+          v: "select", l: "line", r: "rect", c: "circle", t: "text", p: "pin",
+        };
+        const next = keys[key];
+        if (next) chooseTool(next);
       }
     };
     window.addEventListener("keydown", handler);
@@ -962,53 +1087,56 @@ export function DeviceEditor({
     pendingPolyline.length,
     redo,
     selection,
-    snapshot.shapes,
-    artworkLocked,
+    resetGesture,
+    chooseTool,
+    selectAll,
+    saving,
+    svgError,
+    discardInvalidField,
     tool,
     undo,
   ]);
 
-  const save = () => {
-    const shapes = snapshot.shapes;
-    const pins = snapshot.pins.map((pin) => ({
-      ...pin,
-      key: pin.key || pin.name || pin.id,
-      side: pin.direction,
-    }));
+  const save = (leave = false) => {
+    if (saving || svgError || previewRef.current) return false;
+    if (pendingPolyline.length) {
+      setErrors(["Finish the polyline with Enter or cancel it with Esc."]);
+      return false;
+    }
+    const { shapes, pins } = snapshot;
     const validation = validateDeviceArtwork(shapes, pins, frame, {
-      requireShapes: !artworkLocked,
+      requireShapes: !snapshot.svgBody,
       shapeGrid: 1,
       pinGrid: 10,
-      pinGridExemptIds: new Set(pins.filter(pin => initialPins.some(original =>
-        original.id === pin.id && original.x === pin.x && original.y === pin.y)).map(pin => pin.id)),
+      originalPins: initial.pins,
     });
     const nextErrors = [...validation];
     if (!title.trim()) {
       nextErrors.push("Device title is required.");
     }
-    const body = artworkLocked
-      ? (snapshot.svgBody ?? initial.artwork.baseBody ?? initial.artwork.body) + serializeDeviceArtwork(shapes)
-      : serializeDeviceArtwork(shapes);
-    if (!body) {
-      nextErrors.push("Device artwork is empty.");
+    const body = snapshot.svgBody + serializeDeviceArtwork(shapes);
+    if (shapes.some(shape => shape.kind === "text" && !shape.text.trim())) {
+      nextErrors.push("Add text or delete the empty label.");
     }
     setErrors(nextErrors);
     if (nextErrors.length > 0) {
       return false;
     }
-    const svgChanged = artworkLocked && body !== initial.artwork.body;
-    const selectionBox = svgChanged ? { ...frame } : artworkLocked
-      ? initial.selectionBox ??
-        selectionBoxForArtwork([], pins, { x: 0, y: 0 })
-      : selectionBoxForArtwork(shapes, pins, { x: 0, y: 0 });
-    const labelBounds = svgChanged ? { ...frame } : artworkLocked
-      ? initial.labelBounds
-      : labelBoundsForArtwork(shapes, { x: 0, y: 0 });
-    const labelAnchors = svgChanged ? defaultLabelAnchors(frame) : artworkLocked
-      ? initial.labelAnchors
-      : defaultLabelAnchors(selectionBox);
+    const unchanged = body === initial.artwork.body && frameWidth === initial.frame.width &&
+      frameHeight === initial.frame.height && pins.length === initial.pins.length &&
+      pins.every((pin, i) => pin.x === initial.pins[i]?.x && pin.y === initial.pins[i]?.y);
+    const ink = [...parts.map(part => part.bounds), ...shapes.map(deviceShapeBounds)];
+    if (snapshot.svgBody && !parts.length) ink.push(initial.labelBounds ?? frame);
+    const bounds = artworkFullBounds([], pins, initialCenter);
+    const full = unionBoxes(bounds ? [...ink, bounds] : ink) ?? frame;
+    const selectionBox = unchanged && initial.selectionBox ? initial.selectionBox : {
+      x: full.x - 2, y: full.y - 2,
+      width: Math.max(4, full.width) + 4, height: Math.max(4, full.height) + 4,
+    };
+    const labelBounds = unchanged && initial.labelBounds ? initial.labelBounds : unionBoxes(ink);
+    const labelAnchors = unchanged ? initial.labelAnchors : defaultLabelAnchors(selectionBox);
     const viewBox = `${frame.x} ${frame.y} ${frame.width} ${frame.height}`;
-    onSave({
+    const record: DeviceLibraryRecord = {
       ...initial,
       title: title.trim(),
       category: category.trim() || "custom",
@@ -1022,7 +1150,7 @@ export function DeviceEditor({
         type: "svg",
         viewBox,
         body,
-        ...(artworkLocked ? { baseBody: snapshot.svgBody ?? initial.artwork.baseBody ?? initial.artwork.body } : {}),
+        ...(snapshot.svgBody ? { baseBody: snapshot.svgBody } : {}),
         ...(shapes.length > 0 ? { shapes } : {}),
         source: initial.artwork.source || "custom.svg",
         sourceSha256: sha256Hex(body),
@@ -1030,6 +1158,7 @@ export function DeviceEditor({
       pins,
       labelAnchors,
       spice: {
+        ...initial.spice,
         prefix: spicePrefix.trim(),
         defaultValue: spiceDefault,
         supported: spiceSupported,
@@ -1039,8 +1168,14 @@ export function DeviceEditor({
         sourceCollection: "user",
         sourceRevision: null,
       },
-    });
-    setSavedFingerprint(draftFingerprint);
+    };
+    onSave(record);
+    if (saving === undefined) {
+      setSavedFingerprint(draftFingerprint);
+      if (leave) onCancel();
+    } else {
+      setSubmitted({ fingerprint: draftFingerprint, leave, record });
+    }
     return true;
   };
 
@@ -1050,17 +1185,23 @@ export function DeviceEditor({
   }, [isDirty, onDirty]);
   React.useLayoutEffect(() => {
     if (!actions) return;
-    actions.current = { save: () => (mode === "edit" && !isDirty) || save(), undo, redo, remove: deleteSelection };
+    actions.current = { save: () => (onDisk && !isDirty) || save(), undo, redo, remove: deleteSelection };
     return () => { actions.current = null; };
   });
 
   const onDisk = useMemo(() => savedRecord !== undefined &&
-    (savedRecord === initial || JSON.stringify(savedRecord) === JSON.stringify(initial)), [initial, savedRecord]);
-  const saveState = isDirty ? "Edits only in this editor"
-    : mode === "create" ? "New device · editor only"
-    : mode === "clone" ? "New clone · editor only"
-    : onDisk ? "Device saved to disk" : "Saved to library draft · not on disk";
+    sameDeviceRecord(savedRecord, initial), [initial, savedRecord]);
+  useEffect(() => {
+    if (!submitted || saving || saveError) return;
+    if (!savedRecord || !sameDeviceRecord(savedRecord, submitted.record)) return;
+    setSavedFingerprint(submitted.fingerprint);
+    setSubmitted(null);
+    if (submitted.leave && submitted.fingerprint === draftFingerprint && !svgError) onCancel();
+  }, [saving, submitted, saveError, savedRecord, onCancel, draftFingerprint, svgError]);
+  const saveState = saving ? "Saving…" : saveError ? "Save failed" : isDirty ? "Unsaved changes"
+    : onDisk ? "Saved" : mode === "create" ? "New device" : mode === "clone" ? "New clone" : "Unsaved device";
   const requestBack = () => {
+    if (saving) return;
     if (isDirty) setConfirmBack(true);
     else onCancel();
   };
@@ -1111,41 +1252,26 @@ export function DeviceEditor({
     return { minor, major, majorX, majorY };
   }, [frame.height, frame.width, frame.x, frame.y]);
 
-  const selectedShapes = snapshot.shapes.filter(shape => selectedShapeIds.includes(shape.id));
-  const selectedBounds = selectedShapes.length > 1
-    ? (() => {
-        const boxes = selectedShapes.map(deviceShapeBounds);
-        const left = Math.min(...boxes.map(box => box.x));
-        const top = Math.min(...boxes.map(box => box.y));
-        const right = Math.max(...boxes.map(box => box.x + box.width));
-        const bottom = Math.max(...boxes.map(box => box.y + box.height));
-        return { x: left, y: top, width: right - left, height: bottom - top };
-      })()
-    : selectedShape ? deviceShapeBounds(selectedShape) : null;
-  const showHandles =
-    selectedBounds !== null &&
-    Math.min(selectedBounds.width, selectedBounds.height) * pixelsPerUnit >= 44;
-  const handles: { handle: ResizeHandle; x: number; y: number }[] =
-    selectedBounds && showHandles
-      ? [
-          { handle: "nw", x: selectedBounds.x, y: selectedBounds.y },
-          {
-            handle: "ne",
-            x: selectedBounds.x + selectedBounds.width,
-            y: selectedBounds.y,
-          },
-          {
-            handle: "se",
-            x: selectedBounds.x + selectedBounds.width,
-            y: selectedBounds.y + selectedBounds.height,
-          },
-          {
-            handle: "sw",
-            x: selectedBounds.x,
-            y: selectedBounds.y + selectedBounds.height,
-          },
-        ]
-      : [];
+  const handles: { handle: ResizeHandle; x: number; y: number }[] = [];
+  if (selectedBounds) {
+    const { x, y, width, height } = selectedBounds;
+    const wide = width * pixelsPerUnit >= 32;
+    const tall = height * pixelsPerUnit >= 32;
+    if (wide && tall) handles.push(
+      { handle: "nw", x, y }, { handle: "ne", x: x + width, y },
+      { handle: "se", x: x + width, y: y + height }, { handle: "sw", x, y: y + height },
+    );
+    else if (wide) handles.push(
+      { handle: "w", x, y: y + height / 2 }, { handle: "e", x: x + width, y: y + height / 2 },
+    );
+    else if (tall) handles.push(
+      { handle: "n", x: x + width / 2, y }, { handle: "s", x: x + width / 2, y: y + height },
+    );
+  }
+  const messages = [saveError, svgError, ...errors].filter(Boolean);
+  const partLabel = selectedPart?.tagName;
+  const heading = selectedCount > 1 ? selectedCount + " shapes" : selectedShape ? shapeLabel(selectedShape)
+    : selectedPin ? "Pin" : partLabel ? partLabel[0]!.toUpperCase() + partLabel.slice(1) : "Device";
 
   return (
     <section
@@ -1155,54 +1281,41 @@ export function DeviceEditor({
       aria-labelledby="device-editor-title"
     >
       <header className="device-editor-header">
-        <Button type="button" className="device-editor-back" onClick={requestBack}>
+        <Button type="button" variant="ghost" className="device-editor-back" disabled={saving} onClick={requestBack}>
           <span aria-hidden="true">←</span> Device library
         </Button>
         <div className="device-editor-identity">
-          <span className="eyebrow">
-            {mode === "create"
-              ? "Device workspace / New"
-              : mode === "clone"
-                ? "Device workspace / Clone"
-                : "Device workspace / Edit"}
-          </span>
           <h2 id="device-editor-title">{title || "Untitled device"}</h2>
-        </div>
-        <div className="device-editor-meta" aria-label="Device summary">
-          <span>{snapshot.pins.length} {snapshot.pins.length === 1 ? "pin" : "pins"}</span>
-          <span>{artworkLocked ? "Editable SVG artwork" : `${snapshot.shapes.length} ${snapshot.shapes.length === 1 ? "shape" : "shapes"}`}</span>
         </div>
         <div className="device-editor-header-actions">
           <span className={`device-editor-save-state${isDirty ? " is-dirty" : ""}`} role="status">
             {saveState}
           </span>
-          <Button variant="solid"
-            type="button"
+          <Button variant={onDisk && !isDirty ? "soft" : "solid"} type="button"
             className="device-draft-button"
-            disabled={!title.trim()}
-            onClick={save}
-          >
-            <Icon name="save" /> Save device to draft
+            disabled={!title.trim() || Boolean(svgError) || saving || (onDisk && !isDirty)}
+            onClick={() => save()}>
+            <Icon name="save" /> Save device
           </Button>
+          {onPlace && onDisk && !isDirty && !saving &&
+            <Button variant="solid" onClick={onPlace}>Place</Button>}
         </div>
       </header>
 
-      <div className="device-editor-toolbar">
+      <div className="device-editor-toolbar" inert={saving}>
         <div className="device-editor-toolbar-tools" role="toolbar" aria-label="Artwork tools">
           {TOOL_GROUPS.map((group) => (
-            <div className="device-editor-tool-group" key={group.label}>
-              <span className="device-editor-tool-group-label">{group.label}</span>
+            <div className="device-editor-tool-group" key={group.label} role="group" aria-label={group.label}>
               {TOOLS.filter((item) => group.tools.includes(item.tool)).map((item) => (
-                <Button variant={tool === item.tool ? "solid" : "soft"}
+                <Button variant={tool === item.tool ? "soft" : "ghost"}
+                  color={tool === item.tool ? "violet" : "gray"}
+                  aria-label={item.label}
                   key={item.tool}
                   type="button"
                   className={`device-editor-tool${tool === item.tool ? " is-active" : ""}`}
                   title={item.title}
                   aria-pressed={tool === item.tool}
-                  onClick={() => {
-                    setTool(item.tool);
-                    setPendingPolyline([]);
-                  }}
+                  onClick={() => chooseTool(item.tool)}
                 >
                   <Icon name={item.icon} />
                   <span>{item.label}</span>
@@ -1217,39 +1330,35 @@ export function DeviceEditor({
               Finish polyline ({pendingPolyline.length})
             </Button>
           ) : null}
-          <Button type="button" className="device-editor-history" disabled={history.past.length === 0} onClick={undo} title="Undo">
+          <Button type="button" variant="ghost" className="device-editor-history" disabled={history.past.length === 0 && !svgError} onClick={undo} title="Undo" aria-label="Undo">
             <Icon name="undo" /> <span>Undo</span>
           </Button>
-          <Button type="button" className="device-editor-history" disabled={history.future.length === 0} onClick={redo} title="Redo">
+          <Button type="button" variant="ghost" className="device-editor-history" disabled={history.future.length === 0 || Boolean(svgError)} onClick={redo} title="Redo" aria-label="Redo">
             <Icon name="redo" /> <span>Redo</span>
           </Button>
-          <Button type="button" className="device-editor-history" disabled={!snapshot.shapes.length && !artworkLocked}
-            onClick={() => {
-              setTool("select");
-              if (snapshot.shapes.length) {
-                setSelectedShapeIds(snapshot.shapes.map(shape => shape.id));
-                setSelection({ kind: "shape", id: snapshot.shapes[0]!.id });
-              } else setSvgSelection(-2);
-            }}>Select all</Button>
-          <span className="device-editor-snap">Artwork 1 · Pins 10</span>
+          <Button type="button" variant="ghost" className="device-editor-history" disabled={!snapshot.shapes.length && !svgParts.length}
+            onClick={selectAll}>Select all</Button>
         </div>
       </div>
 
-      <div className="device-editor-body">
+      <div className="device-editor-body" inert={saving}>
         <div className="device-editor-canvas-wrap">
           <div className="device-editor-stage-label" aria-hidden="true">
             <strong>Artwork</strong>
             <span>{frameWidth} × {frameHeight} units</span>
+            <span>Grid {tool === "pin" ? 10 : 1}</span>
           </div>
           <svg
             ref={canvasRef}
             className="device-editor-canvas"
+            data-tool={tool}
             viewBox={`${frame.x} ${frame.y} ${frame.width} ${frame.height}`}
             preserveAspectRatio="xMidYMid meet"
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
-            onPointerCancel={handlePointerUp}
+            onPointerLeave={() => setPinHover(null)}
+            onPointerCancel={resetGesture}
           >
             <rect
               className="device-editor-paper"
@@ -1301,44 +1410,13 @@ export function DeviceEditor({
             />
             <g
               className="device-editor-art"
-              style={{ "--svg-selection-width": `${1.5 / pixelsPerUnit}px` } as React.CSSProperties}
-              onPointerDown={event => {
-                if (!artworkLocked) return;
-                const part = (event.target as Element).closest("[data-svg-element]");
-                if (part) { event.stopPropagation(); setSelection(null); setSvgSelection(Number(part.getAttribute("data-svg-element"))); }
-              }}
-              dangerouslySetInnerHTML={{
-                __html: artworkLocked
-                  ? svgArtworkPreview(snapshot.svgBody ?? initial.artwork.baseBody ?? initial.artwork.body, svgSelection) + serializeDeviceArtwork(snapshot.shapes)
-                  : serializeDeviceArtwork(snapshot.shapes),
-              }}
+              data-multiple={selectedCount > 1}
+              dangerouslySetInnerHTML={{ __html: svgMarkup + serializeDeviceArtwork(snapshot.shapes) }}
             />
             {snapshot.shapes.map((shape) => (
-              <g key={shape.id}>{hitShape(shape)}</g>
+              <g key={shape.id}>{hitShape(shape, pixelsPerUnit)}</g>
             ))}
-            {!artworkLocked && snapshot.shapes.length === 0 ? (
-              <text
-                className="device-editor-empty-hint"
-                x={0}
-                y={0}
-                textAnchor="middle"
-                dominantBaseline="middle"
-                fontSize={12 / pixelsPerUnit}
-              >
-                Pick a tool and drag to draw
-              </text>
-            ) : null}
-            {frame.x <= 0 &&
-            frame.x + frame.width >= 0 &&
-            frame.y <= 0 &&
-            frame.y + frame.height >= 0 ? (
-              <circle
-                className="device-editor-origin"
-                cx={0}
-                cy={0}
-                r={3 / pixelsPerUnit}
-              />
-            ) : null}
+            <circle className="device-editor-origin" cx={initialCenter.x} cy={initialCenter.y} r={3 / pixelsPerUnit} />
             <g className="device-editor-grid-labels" aria-hidden="true">
               {grid.majorX.map((x) => (
                 <text
@@ -1378,29 +1456,15 @@ export function DeviceEditor({
                     : pin.direction === "east"
                       ? { x: 1, y: 0 }
                       : { x: -1, y: 0 };
-              const labelOffset = pinRadius * 2.4;
-              const labelX =
-                pin.x +
-                (pin.direction === "east"
-                  ? -labelOffset
-                  : pin.direction === "west"
-                    ? labelOffset
-                    : 0);
-              const labelY =
-                pin.y +
-                (pin.direction === "north"
-                  ? labelOffset * 1.3
-                  : pin.direction === "south"
-                    ? -labelOffset * 0.6
-                    : pinRadius * 0.9);
-              const labelAnchor =
-                pin.direction === "east"
-                  ? "end"
-                  : pin.direction === "west"
-                    ? "start"
-                    : "middle";
+              // Offset across the lead as well as along it. The ink scales
+              // with the drawing while the contact and label stay in pixels.
+              const horizontal = directionOffset.x !== 0;
+              const clearance = 1.2 + 4 / pixelsPerUnit;
+              const labelX = pin.x + (horizontal ? -directionOffset.x * pinRadius * 2.4 : clearance);
+              const labelY = pin.y + (horizontal ? -clearance : -directionOffset.y * pinRadius * 2.4 + gridLabelSize / 3);
+              const labelAnchor = pin.direction === "east" ? "end" : "start";
               return (
-                <g key={pin.id} className="device-editor-pin">
+                <g key={pin.id} className="device-editor-pin" transform={`translate(${initialCenter.x} ${initialCenter.y})`}>
                   <circle
                     cx={pin.x}
                     cy={pin.y}
@@ -1436,13 +1500,14 @@ export function DeviceEditor({
                 </g>
               );
             })}
+            {marquee && <rect className="device-editor-marquee" {...marquee} />}
             {selectedBounds ? (
               <rect
                 className="device-editor-selection"
-                x={selectedBounds.x}
-                y={selectedBounds.y}
-                width={selectedBounds.width}
-                height={selectedBounds.height}
+                x={selectedBounds.x - 2 / pixelsPerUnit}
+                y={selectedBounds.y - 2 / pixelsPerUnit}
+                width={selectedBounds.width + 4 / pixelsPerUnit}
+                height={selectedBounds.height + 4 / pixelsPerUnit}
               />
             ) : null}
             {handles.map((handle) => (
@@ -1466,61 +1531,53 @@ export function DeviceEditor({
                 />
               </g>
             ))}
+            {tool === "pin" && pinHover && <circle className="device-editor-pin-preview"
+              cx={pinHover.x + initialCenter.x} cy={pinHover.y + initialCenter.y} r={pinRadius * 1.8} />}
             {selectedPin ? (
               <circle
                 className="device-editor-pin-selection"
-                cx={selectedPin.x}
-                cy={selectedPin.y}
+                cx={selectedPin.x + initialCenter.x}
+                cy={selectedPin.y + initialCenter.y}
                 r={pinRadius * 1.8}
               />
             ) : null}
           </svg>
           <div className="device-editor-stage-hint" role="status">
             {tool === "select"
-              ? "Select a shape or pin to edit its properties"
+              ? selectedCount ? "Shift-click to select more · Drag to move · Pins stay fixed"
+                : !snapshot.svgBody && !snapshot.shapes.length ? "Pick a tool and drag to draw"
+                  : "Select a shape or pin · Drag to select multiple shapes"
               : tool === "pin"
-                ? "Click on the 10-unit grid to place a pin"
+                ? "Click to place pins · Esc to finish"
                 : tool === "polyline"
-                  ? "Click to add points, then finish the polyline"
-                  : "Drag on the artwork to draw"}
+                  ? "Click to add points · Enter to finish"
+                  : tool === "text" ? "Click to place text" : "Drag on the artwork to draw"}
           </div>
         </div>
 
-        <aside className="device-editor-inspector">
+        <aside ref={inspectorRef} className="device-editor-inspector" onBlurCapture={() => { historyInput.current = null; }}>
           <div className="device-editor-inspector-heading">
-            <span className="eyebrow">Inspector</span>
-            <h2>{selectedShapes.length > 1 ? `${selectedShapes.length} shapes` : selectedShape ? shapeLabel(selectedShape) : selectedPin ? "Pin" : "Device"}</h2>
-            <p>{selectedShapes.length > 1 ? "Drag any selected shape to move the group" : selectedShape || selectedPin ? "Selected object" : "Device settings"}</p>
+            <h2>{heading}</h2>
+            {selection && <Button type="button" variant="ghost" color="red" onClick={deleteSelection}
+              disabled={Boolean(svgError)}>Delete</Button>}
           </div>
-          {artworkLocked && <SvgArtworkEditor body={snapshot.svgBody ?? initial.artwork.baseBody ?? initial.artwork.body} selected={svgSelection}
-            onSelect={index => { setSelection(null); setSvgSelection(index); }}
-            onChange={svgBody => commit({ ...snapshot, svgBody })}/>}
-          {snapshot.pins.length > 0 && <section className="editor-pin-index" aria-label="Pin connections">
-            <h3>Pin connections</h3>
-            <div>{snapshot.pins.map(pin => <Button variant={selectedPin?.id === pin.id ? "solid" : "soft"} key={pin.id} type="button"
-              aria-pressed={selectedPin?.id === pin.id}
-              onClick={() => { setTool("select"); setSelection({kind:"pin",id:pin.id}); }}>
-              <strong>{pin.name || pin.key}</strong><span>{DIRECTION_LABELS[pin.direction]}</span>
-            </Button>)}</div>
+          {messages.length > 0 && <section className="device-editor-errors" role="alert">
+            {messages.map(message => <div key={message}>{message}</div>)}
+            {saveError && onExportFailed && <Button type="button" onClick={onExportFailed}>Export copy</Button>}
+            {svgError && <Button type="button" onClick={discardInvalidField}>Reset invalid fields</Button>}
           </section>}
+          {svgParts.length > 0 && !selectedShape && !selectedPin && selectedCount <= 1 &&
+            <SvgArtworkEditor key={inspectorRevision} body={snapshot.svgBody} parts={svgParts} selected={selectedIndex}
+              onSelect={index => {
+                if (svgError) return;
+                chooseTool("select");
+                if (index === -2) selectAll();
+                else setSelection(index < 0 ? null : { ...emptyArtwork, svg: [index] });
+              }}
+              onError={setSvgError}
+              onChange={svgBody => commit({ ...snapshot, svgBody }, true)} />}
           {selectedShape ? (
             <section className="device-editor-object-section">
-              <div className="device-editor-section-heading">
-                <h3>{shapeLabel(selectedShape)}</h3>
-                <Button variant="ghost"
-                  type="button"
-                  color="red" className="text-button is-danger"
-                  onClick={deleteSelection}
-                >
-                  Delete
-                </Button>
-              </div>
-              {!showHandles ? (
-                <p className="device-editor-note">
-                  Tiny shape: resize it with the fields below; corner handles are
-                  hidden to keep the artwork visible.
-                </p>
-              ) : null}
               {selectedShape.kind === "line" ? (
                 <>
                   <div className="device-editor-row">
@@ -1803,16 +1860,6 @@ export function DeviceEditor({
 
           {selectedPin ? (
             <section className="device-editor-object-section">
-              <div className="device-editor-section-heading">
-                <h3>Pin</h3>
-                <Button variant="ghost"
-                  type="button"
-                  color="red" className="text-button is-danger"
-                  onClick={deleteSelection}
-                >
-                  Delete
-                </Button>
-              </div>
               <label className="device-editor-field">
                 <span>Name</span>
                 <TextField.Root
@@ -1843,45 +1890,45 @@ export function DeviceEditor({
               <div className="device-editor-row">
                 <NumericField
                   label="X"
-                  value={selectedPin.x}
+                  value={selectedPin.x} step={10}
                   onChange={(value) => updatePin({ ...selectedPin, x: value })}
                 />
                 <NumericField
                   label="Y"
-                  value={selectedPin.y}
+                  value={selectedPin.y} step={10}
                   onChange={(value) => updatePin({ ...selectedPin, y: value })}
                 />
               </div>
-              <p className="device-editor-note">
-                {artworkLocked ? "Select SVG artwork to edit its geometry. Check the pin against the visible lead." :
-                  "New pins snap to the 10-unit grid. Use the fields for exact coordinates."}
-              </p>
+              <p className="device-editor-note">Pin coordinates use the frame center. Grid 10.</p>
             </section>
           ) : null}
+          {selectedCount > 0 && !svgError &&
+            <MoveArtwork key={JSON.stringify(selected)} all={selectedCount === svgParts.length + snapshot.shapes.length}
+              onMove={delta => { if (delta.x || delta.y) commit(translated(snapshot, selected, delta)); }} />}
 
           <details
-            key={selectedShape || selectedPin ? "object" : "device"}
+            key={selection ? "object" : "device"}
             className="device-editor-metadata"
-            open={!selectedShape && !selectedPin}
+            open={!selection}
           >
             <summary>Device setup</summary>
             <div className="device-editor-metadata-fields">
             <label className="device-editor-field">
               <span>Title</span>
-              <TextField.Root value={title} onChange={(event) => setTitle(event.target.value)} />
+              <TextField.Root value={title} onChange={(event) => editProperties({ title: event.target.value })} />
             </label>
             <label className="device-editor-field">
               <span>Category</span>
               <TextField.Root
                 value={category}
-                onChange={(event) => setCategory(event.target.value)}
+                onChange={(event) => editProperties({ category: event.target.value })}
               />
             </label>
             <label className="device-editor-field">
               <span>Keywords</span>
               <TextField.Root
                 value={keywordsText}
-                onChange={(event) => setKeywordsText(event.target.value)}
+                onChange={(event) => editProperties({ keywordsText: event.target.value })}
                 placeholder="analog, divider"
               />
             </label>
@@ -1890,67 +1937,68 @@ export function DeviceEditor({
                 label="Frame width"
                 value={frameWidth}
                 min={8}
-                onChange={(value) => setFrameWidth(clamp(snapValue(value, 20), 20, 2000))}
+                onChange={(value) => editProperties({ frameWidth: clamp(Math.round(value), 8, 2000) })}
               />
               <NumericField
                 label="Frame height"
                 value={frameHeight}
                 min={8}
-                onChange={(value) => setFrameHeight(clamp(snapValue(value, 20), 20, 2000))}
+                onChange={(value) => editProperties({ frameHeight: clamp(Math.round(value), 8, 2000) })}
               />
             </div>
             <div className="device-editor-row">
               <label className="pin-audit-toggle">
                 <Checkbox
                   checked={electrical}
-                  onCheckedChange={checked => setElectrical(checked === true)}
+                  onCheckedChange={checked => editProperties({ electrical: checked === true })}
                 />
                 Electrical
               </label>
               <label className="pin-audit-toggle">
                 <Checkbox
                   checked={palette}
-                  onCheckedChange={checked => setPalette(checked === true)}
+                  onCheckedChange={checked => editProperties({ palette: checked === true })}
                 />
                 Show in palette
               </label>
             </div>
-            <div className="device-editor-row">
+            <details className="device-editor-advanced">
+              <summary>SPICE</summary>
+              <div className="device-editor-row">
               <label className="device-editor-field">
                 <span>SPICE prefix</span>
                 <TextField.Root
                   value={spicePrefix}
-                  onChange={(event) => setSpicePrefix(event.target.value)}
+                  onChange={(event) => editProperties({ spicePrefix: event.target.value })}
                 />
               </label>
               <label className="device-editor-field">
                 <span>Default value</span>
                 <TextField.Root
                   value={spiceDefault}
-                  onChange={(event) => setSpiceDefault(event.target.value)}
+                  onChange={(event) => editProperties({ spiceDefault: event.target.value })}
                 />
               </label>
             </div>
             <label className="pin-audit-toggle">
               <Checkbox
                 checked={spiceSupported}
-                onCheckedChange={checked => setSpiceSupported(checked === true)}
+                onCheckedChange={checked => editProperties({ spiceSupported: checked === true })}
               />
               SPICE supported
             </label>
+            </details>
             </div>
           </details>
 
-          {errors.length > 0 ? (
-            <section className="device-editor-errors" role="alert">
-              <h3>Fix before saving</h3>
-              <ul>
-                {errors.map((error) => (
-                  <li key={error}>{error}</li>
-                ))}
-              </ul>
-            </section>
-          ) : null}
+          {snapshot.pins.length > 0 && <section className="editor-pin-index" aria-label="Pin connections">
+            <h3>Pin connections</h3>
+            <div>{snapshot.pins.map(pin => <Button variant={selectedPin?.id === pin.id ? "soft" : "ghost"} key={pin.id} type="button"
+              aria-pressed={selectedPin?.id === pin.id} disabled={Boolean(svgError)}
+              onClick={() => { chooseTool("select"); setSelection({kind:"pin",id:pin.id}); }}>
+              <strong>{pin.name || pin.key}</strong><span>{DIRECTION_LABELS[pin.direction]}</span>
+            </Button>)}</div>
+          </section>}
         </aside>
       </div>
       {confirmBack ? (
@@ -1958,7 +2006,7 @@ export function DeviceEditor({
           <AlertDialog.Content className="modal-card device-editor-leave-dialog">
             <span className="modal-kicker">Unsaved device changes</span>
             <AlertDialog.Title>Return to the device library?</AlertDialog.Title>
-            <AlertDialog.Description>Save this device to the library draft or discard the edits made since the last save.</AlertDialog.Description>
+            <AlertDialog.Description>Save this device or discard changes since the last save.</AlertDialog.Description>
             <div className="modal-actions">
               <AlertDialog.Cancel><Button type="button">Keep editing</Button></AlertDialog.Cancel>
               <Button type="button" onClick={onCancel}>Discard changes</Button>
@@ -1966,11 +2014,11 @@ export function DeviceEditor({
                 type="button"
                 className="primary-button"
                 onClick={() => {
-                  if (save()) onCancel();
-                  else setConfirmBack(false);
+                  setConfirmBack(false);
+                  save(true);
                 }}
               >
-                <Icon name="save" /> Save and return to library draft
+                <Icon name="save" /> Save and return
               </Button>
             </div>
           </AlertDialog.Content>

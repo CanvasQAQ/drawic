@@ -1,6 +1,6 @@
 {
   "name": "drawic",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "description": "A local-first analog and mixed-signal schematic editor.",
   "main": "dist/main/main.js",
   "author": {

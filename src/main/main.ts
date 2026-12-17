@@ -36,7 +36,7 @@ import {
 } from "./fileStore";
 import {
   importDeviceLibraryFile,
-  loadUserDeviceLibrary,
+  userLibrarySession,
   saveUserDeviceLibrary,
   userDeviceLibraryPath,
 } from "./deviceLibraryStore";
@@ -221,6 +221,9 @@ function buildMenu(recent: RecentEntry[] = []): Menu {
     {
       label: "Edit",
       submenu: [
+        { role: "copy" },
+        { role: "paste" },
+        { type: "separator" },
         { label: "Undo", accelerator: "CmdOrCtrl+Z", click: () => sendCommand("undo") },
         {
           label: "Redo",
@@ -585,13 +588,12 @@ function registerIpc(): void {
       return { canceled: false, path: target, bytes: details.size };
     },
   );
+  const localLibrary = userLibrarySession(userDeviceLibraryPath(app.getPath("userData")));
   ipcMain.handle("device-library:load", async (event) => {
     if (event.sender !== mainWindow?.webContents) {
       return null;
     }
-    return loadUserDeviceLibrary(
-      userDeviceLibraryPath(app.getPath("userData")),
-    );
+    return localLibrary.load();
   });
   ipcMain.handle(
     "device-library:save",
@@ -602,10 +604,7 @@ function registerIpc(): void {
       if (typeof request?.content !== "string") {
         throw new Error("Invalid device library save.");
       }
-      await saveUserDeviceLibrary(
-        userDeviceLibraryPath(app.getPath("userData")),
-        request.content,
-      );
+      await localLibrary.save(request.content);
     },
   );
   ipcMain.handle("device-library:import", async (event) => {
@@ -851,7 +850,7 @@ async function runSmokeCheck(window: BrowserWindow): Promise<void> {
         `({
           title: document.title,
           canvas: Boolean(document.querySelector('[data-testid="schematic-canvas"]')),
-          brand: document.body.innerText.includes("Drawic"),
+          brand: document.querySelector('.window-titlebar-mark img')?.naturalWidth > 0,
           titleBar: Boolean(document.querySelector('[data-testid="window-titlebar"]')),
           windowControls: document.querySelectorAll('.window-control').length,
           theme: document.documentElement.dataset.theme,
@@ -868,6 +867,7 @@ async function runSmokeCheck(window: BrowserWindow): Promise<void> {
         width: number;
         height: number;
       };
+      details = JSON.stringify(state);
       if (
         state.canvas &&
         state.brand &&
@@ -904,14 +904,10 @@ async function runSmokeCheck(window: BrowserWindow): Promise<void> {
             await waitFor(
               () =>
                 document.querySelectorAll('.component-node').length === 1 &&
-                Boolean(
-                  document.querySelector('.status-bar')?.textContent?.includes('Modified')
-                )
+                Boolean(document.querySelector('.window-unsaved'))
             );
             const placed = document.querySelectorAll('.component-node').length;
-            const dirty = Boolean(
-              document.querySelector('.status-bar')?.textContent?.includes('Modified')
-            );
+            const dirty = Boolean(document.querySelector('.window-unsaved'));
             document.querySelector('button[aria-label="Undo"]')?.click();
             await waitFor(() => document.querySelectorAll('.component-node').length === 0);
             const undone = document.querySelectorAll('.component-node').length;
@@ -1018,9 +1014,8 @@ async function runSmokeCheck(window: BrowserWindow): Promise<void> {
                 ) < 0.002
               );
             }, 1500);
-            const railBackground = getComputedStyle(
-              document.querySelector('.panel-rail-left')
-            ).backgroundColor;
+            const libraryCollapsed = document.querySelector('.library-panel')?.hidden &&
+              Boolean(document.querySelector('[aria-label="Show device library"]'));
             const theme = document.documentElement.dataset.theme;
             const boxAfterTheme = canvas.getBoundingClientRect();
             const viewBox = (canvas.getAttribute('viewBox') || '').split(' ').map(Number);
@@ -1028,9 +1023,11 @@ async function runSmokeCheck(window: BrowserWindow): Promise<void> {
             const elementAspect = boxAfterTheme.width / boxAfterTheme.height;
             document.querySelector('button[aria-label="Show device library"]')?.click();
             await waitFor(
-              () => document.querySelectorAll('.symbol-preview').length > 0,
+              () => document.querySelector('.library-panel:not([hidden]) .symbol-preview'),
               1500
             );
+            document.querySelector('button[aria-label="Show properties"]')?.click();
+            await waitFor(() => document.querySelector('.properties-panel'));
             const componentLabel = document.querySelector('.component-reference');
             const componentLabelBox = componentLabel.getBoundingClientRect();
             componentLabel.dispatchEvent(new PointerEvent('pointerdown', {
@@ -1160,7 +1157,10 @@ async function runSmokeCheck(window: BrowserWindow): Promise<void> {
             fireEditorPointer('pointerdown', editorX(0.92), editorY(0.5), 1);
             fireEditorPointer('pointerup', editorX(0.92), editorY(0.5), 0);
             await wait(80);
-            const shapeHit = document.querySelector('[data-shape-id]');
+            // Pin placement is continuous. Return to Select before picking the rectangle.
+            window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+            await wait(40);
+            const shapeHit = document.querySelector('.device-editor [data-shape-id]');
             if (shapeHit) {
               const hitBox = shapeHit.getBoundingClientRect();
               const hitX = hitBox.left + hitBox.width / 2;
@@ -1227,7 +1227,7 @@ async function runSmokeCheck(window: BrowserWindow): Promise<void> {
               aspectMatched: Math.abs(viewAspect - elementAspect) < 0.002,
               symbolInk,
               richEditor,
-              railBackground,
+              libraryCollapsed,
               dangerBackground,
               managerOpened,
               managerAudit,
@@ -1261,7 +1261,7 @@ async function runSmokeCheck(window: BrowserWindow): Promise<void> {
           aspectMatched: boolean;
           symbolInk: string;
           richEditor: boolean;
-          railBackground: string;
+          libraryCollapsed: boolean;
           dangerBackground: string;
           managerOpened: boolean;
           managerAudit: boolean;
@@ -1294,7 +1294,7 @@ async function runSmokeCheck(window: BrowserWindow): Promise<void> {
           editState.aspectMatched &&
           editState.symbolInk !== "rgb(219, 229, 227)" &&
           editState.richEditor &&
-          editState.railBackground !== "rgb(19, 30, 37)" &&
+          editState.libraryCollapsed &&
           editState.dangerBackground !== "rgb(43, 30, 31)" &&
           editState.managerOpened &&
           editState.managerAudit &&

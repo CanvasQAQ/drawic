@@ -2,6 +2,7 @@ import type { SymbolDefinition, SymbolSide } from "./model";
 import {
   parseDeviceArtworkShapes,
   serializeDeviceArtwork,
+  validatePinIdentities,
   type DeviceArtworkShape,
 } from "./deviceArtwork";
 import { sanitizeSvgFragment } from "./svgSanitize";
@@ -36,6 +37,8 @@ export interface DeviceLibrarySpice {
 
 export interface DeviceLibraryRecord {
   id: string;
+  /** Original device family, independent of palette variant grouping. */
+  templateId?: string;
   variantOf?: string;
   variantId?: string;
   title: string;
@@ -254,6 +257,10 @@ function parseDevice(
         : (() => {
             throw new Error(`${field}.labelBounds must be an object.`);
           })();
+  const templateId =
+    value.templateId === undefined
+      ? undefined
+      : expectString(value.templateId, `${field}.templateId`);
   const variantOf =
     value.variantOf === undefined
       ? undefined
@@ -264,6 +271,7 @@ function parseDevice(
       : expectString(value.variantId, `${field}.variantId`);
   return {
     id: expectString(value.id, `${field}.id`),
+    ...(templateId ? { templateId } : {}),
     ...(variantOf ? { variantOf } : {}),
     ...(variantId ? { variantId } : {}),
     title: expectString(value.title, `${field}.title`),
@@ -323,6 +331,8 @@ function parseDevice(
 
 export interface ParseDeviceLibraryOptions {
   sanitize?: boolean;
+  /** Keep projects with legacy pin collisions readable without renumbering connections. */
+  allowLegacyPinCollisions?: boolean;
 }
 
 export function parseDeviceLibrary(
@@ -356,6 +366,10 @@ export function parseDeviceLibrary(
       throw new Error(`Duplicate device id ${device.id}.`);
     }
     ids.add(device.id);
+    if (!options.allowLegacyPinCollisions) {
+      const [error] = validatePinIdentities(device.pins);
+      if (error) throw new Error(`Device ${device.title} (${device.id}): ${error}`);
+    }
   }
   return {
     format: DEVICE_LIBRARY_FORMAT,
@@ -411,6 +425,7 @@ export function loadDeviceLibrary(value: DeviceLibraryFile): LoadedDeviceLibrary
     .map(
       (device): DeviceSymbol => ({
         id: device.id,
+        ...(device.templateId ? { templateId: device.templateId } : {}),
         ...(device.variantOf ? { variantOf: device.variantOf } : {}),
         ...(device.variantId ? { variantId: device.variantId } : {}),
         label: device.title,
@@ -464,6 +479,7 @@ export function suggestedReference(
     inductor: "L",
     "variable-inductor": "L",
     "voltage-source": "V",
+    "ac-voltage-source": "V",
     "pulse-voltage-source": "V",
     "current-source": "I",
     diode: "D",
@@ -502,6 +518,8 @@ export function defaultDeviceValue(
     case "inductor":
     case "variable-inductor":
       return "1m";
+    case "ac-voltage-source":
+      return "AC 1";
     case "voltage-source":
     case "pulse-voltage-source":
       return "DC 5";

@@ -1,5 +1,5 @@
 import React, { type ReactNode } from "react";
-import { richTextRunMetrics } from "../../core/richText";
+import { richTextSpans } from "../../core/richText";
 import type { RichTextRun } from "../../core/model";
 
 /**
@@ -10,41 +10,26 @@ import type { RichTextRun } from "../../core/model";
 export function RichTextTspans({
   runs,
   baseFontSize,
-  boldWeight = 700,
 }: {
   runs: readonly RichTextRun[];
   baseFontSize: number;
-  /** Weight used for bold runs; shape labels keep their lighter 600. */
-  boldWeight?: number;
 }): ReactNode {
-  let baselineOffset = 0;
   return (
     <>
-      {runs.map((run, index) => {
-        const metrics = richTextRunMetrics(run, baseFontSize);
-        const dy = metrics.dy - baselineOffset;
-        baselineOffset = metrics.dy;
-        return (
-          <tspan
-            key={`run-${index}`}
-            data-rich-role={
-              run.script === "normal"
-                ? index === 0
-                  ? "base"
-                  : "plain"
-                : run.script
-            }
-            fontWeight={run.bold ? boldWeight : 400}
-            fontStyle={run.italic ? "italic" : "normal"}
-            fontSize={metrics.fontSize}
-            dx={metrics.dx || undefined}
-            dy={dy || undefined}
-            fill={run.color}
-          >
-            {run.text}
-          </tspan>
-        );
-      })}
+      {richTextSpans(runs, baseFontSize).map((span, index) => (
+        <tspan
+          key={index}
+          data-rich-role={span.role}
+          fontWeight={span.fontWeight}
+          fontStyle={span.fontStyle}
+          fontSize={span.fontSize}
+          dx={span.dx || undefined}
+          dy={span.dy || undefined}
+          fill={span.color}
+        >
+          {span.text}
+        </tspan>
+      ))}
     </>
   );
 }

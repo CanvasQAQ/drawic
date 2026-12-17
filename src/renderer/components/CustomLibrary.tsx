@@ -1,11 +1,15 @@
 import { Button, Checkbox, ContextMenu, TextField } from "../ui";
-import React, { useMemo, useState } from "react";
+import React, { useMemo } from "react";
 import { catalogFilter } from "../../core/deviceCatalog";
 import type { DeviceLibraryRecord } from "../../core/library";
 import { Icon } from "./Icons";
 
 interface Props {
   devices: DeviceLibraryRecord[];
+  query: string;
+  onQuery: (value: string) => void;
+  currentId: string | null;
+  onPlace: (id: string) => void;
   selectedIds: ReadonlySet<string>;
   dirty: boolean;
   saving: boolean;
@@ -23,7 +27,7 @@ interface Props {
 }
 
 export function CustomLibrary(props: Props) {
-  const [query, setQuery] = useState("");
+  const { query, onQuery: setQuery } = props;
   const filtered = useMemo(() => {
     const matches = catalogFilter(query, "all", "custom");
     return props.devices.filter(record => matches(record, "custom"));
@@ -31,38 +35,48 @@ export function CustomLibrary(props: Props) {
 
   return <section className="custom-workspace" aria-label="Custom library">
     <header className="custom-heading">
-      <div><small>Local library</small><h3>Custom devices</h3></div>
+      <div className="custom-filter">
+        <TextField.Root type="search" placeholder="Search name, pin or keyword" aria-label="Find a custom device"
+          value={query} onChange={event => setQuery(event.target.value)} />
+        {query && <span>{filtered.length} of {props.devices.length}</span>}
+      </div>
       <div className="custom-buttons">
-        <Button onClick={props.onImport}>Import library…</Button>
+        <Button variant="ghost" onClick={props.onImport}>Import library…</Button>
+        <Button variant="ghost" disabled={!props.devices.length} onClick={props.onExport}>
+          <Icon name="export"/> Export {props.selectedIds.size ? props.selectedIds.size+" selected" : "all"}
+        </Button>
         <Button variant="solid" className="custom-primary" onClick={props.onNew}><Icon name="new"/> New device</Button>
       </div>
     </header>
-    <div className="custom-filter">
-      <label>Find a device<TextField.Root type="search" placeholder="Name, pin or keyword" value={query}
-        onChange={event => setQuery(event.target.value)} /></label>
-      <span>{filtered.length} of {props.devices.length} devices</span>
-      <Button disabled={!props.devices.length} onClick={props.onExport}>
-        <Icon name="export"/> Export {props.selectedIds.size ? props.selectedIds.size+" selected" : "all"}
-      </Button>
-    </div>
     <div className="custom-records">
       {filtered.map(record => <ContextMenu.Root key={record.id}>
         <ContextMenu.Trigger>
-          <article className="custom-record" tabIndex={0} aria-label={record.title}>
+          <article className={`custom-record${props.currentId === record.id ? " is-current" : ""}`}
+            tabIndex={0} aria-label={record.title} title={record.id}
+            onKeyDown={event => {
+              if (event.target === event.currentTarget && event.key === "Enter") props.onEdit(record);
+            }}
+            onDoubleClick={event => {
+              if (!(event.target as Element).closest("button")) props.onEdit(record);
+            }}>
             <Checkbox aria-label={"Select "+record.title+" for export"} checked={props.selectedIds.has(record.id)}
               onCheckedChange={checked => props.onSelect(record.id, checked === true)}/>
             <svg viewBox={record.artwork.viewBox} aria-hidden="true">
               <g dangerouslySetInnerHTML={{__html:record.artwork.body}}/>
             </svg>
-            <div><strong>{record.title}</strong><small>{record.category} · {record.pins.length} pins · {record.artwork.shapes ? "Editable" : "SVG"} artwork</small><code>{record.id}</code></div>
+            <div><strong>{record.title}</strong>
+              <small>{record.category} · {record.pins.length} {record.pins.length === 1 ? "pin" : "pins"}</small>
+            </div>
             <div className="custom-buttons">
               <Button onClick={()=>props.onEdit(record)}>Edit</Button>
-              <Button onClick={()=>props.onDuplicate(record)}>Duplicate</Button>
-              <Button color="red" onClick={()=>props.onDelete(record.id)}>Delete</Button>
+              <Button variant="ghost" onClick={()=>props.onPlace(record.id)}>Place</Button>
+              <Button variant="ghost" onClick={()=>props.onDuplicate(record)}>Duplicate</Button>
+              <Button variant="ghost" color="red" onClick={()=>props.onDelete(record.id)}>Delete</Button>
             </div>
           </article>
         </ContextMenu.Trigger>
         <ContextMenu.Content aria-label={record.title + " actions"}>
+          <ContextMenu.Item onSelect={() => props.onPlace(record.id)}>Place on canvas</ContextMenu.Item>
           <ContextMenu.Item onSelect={() => props.onEdit(record)}>Edit</ContextMenu.Item>
           <ContextMenu.Item onSelect={() => props.onDuplicate(record)}>Duplicate</ContextMenu.Item>
           <ContextMenu.Separator />
@@ -75,10 +89,9 @@ export function CustomLibrary(props: Props) {
       </div> : !filtered.length && <div className="custom-empty"><p>No devices match this search.</p><Button onClick={()=>setQuery("")}>Clear search</Button></div>}
     </div>
     <footer className="custom-save">
-      <div role="status"><strong>{props.dirty ? "Library draft · not saved to disk" : props.persisted ? "Local library saved to disk" : "No local library saved yet"}</strong>
-        <small>{props.dirty ? "Save all library changes to keep them after closing Drawic." : "Project copies update only when you refresh them."}</small></div>
+      <span role="status">{props.dirty ? "Unsaved library changes" : props.persisted ? "Saved locally" : "Local library"}</span>
       <div className="custom-buttons">
-        <Button onClick={props.onRefresh} title="Update the project's embedded devices from this library draft">Refresh project devices</Button>
+        <Button variant="ghost" onClick={props.onRefresh} title="Update the project's embedded devices from this library draft">Refresh project devices</Button>
         <Button variant="solid" className="custom-primary" disabled={!props.dirty || props.saving} onClick={props.onSave}>
           <Icon name="save"/> {props.saving ? "Saving…" : "Save library to disk"}
         </Button>

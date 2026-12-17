@@ -11,10 +11,12 @@ editor, or choose **Edit** on **Preview sensor** to modify its sample artwork.
 Its example project and custom device are deterministic. Changes exist
 only in the current page session; refreshing restores the sample. A persistent
 “预览模式” banner and action feedback identify simulated file and window behavior.
-**Save device** updates the in-memory library draft and keeps the editor open.
-**Device library** returns to the manager; unsaved device edits prompt to save
-or discard. **Save library** would persist the draft in Electron, but is simulated
-in browser preview.
+**Save device** simulates writing one record and keeps the editor open.
+Try **Place** to put it on the canvas or **Device library** to return to the
+manager. **Save library to disk** simulates saving all pending library changes.
+In **Browse**, try **Clone** to edit a copy of a built-in symbol. To test
+cross-page reuse, select a circuit, press `Ctrl/Cmd+C`, switch pages, press
+`Ctrl/Cmd+V` and click to place it.
 
 This checks layout, theme, pointer interactions, palette browsing, and editor
 navigation in a browser. It does not check Electron preload or IPC, native file

@@ -143,7 +143,7 @@ describe("App user device library", () => {
     expect(container.textContent).toContain("Save library");
   });
 
-  it("routes native Save to the active device and persists the draft before window close", async () => {
+  it("persists only the active device immediately on native Save, without a second write on close", async () => {
     const bridge = window.drawic;
     await vi.waitFor(() => expect(container.textContent).toContain("Custom A"));
     const click = (selector: string) => flushSync(() =>
@@ -161,42 +161,150 @@ describe("App user device library", () => {
     expect(bridge.setDocumentDirty).toHaveBeenLastCalledWith(true);
     command("save-project");
     expect(bridge.saveProject).not.toHaveBeenCalled();
-    expect(bridge.saveUserDeviceLibrary).not.toHaveBeenCalled();
-    expect(bridge.setDocumentDirty).toHaveBeenLastCalledWith(true);
+    expect(bridge.saveUserDeviceLibrary).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(bridge.setDocumentDirty).toHaveBeenLastCalledWith(false));
     command("save-project-before-close");
     await vi.waitFor(() => expect(bridge.finishClose).toHaveBeenCalledOnce());
+    expect(bridge.saveUserDeviceLibrary).toHaveBeenCalledOnce();
     const saved = vi.mocked(bridge.saveUserDeviceLibrary).mock.calls[0]![0].content;
     expect(parseDeviceLibraryText(saved).devices.some(d => d.title === "Bench device")).toBe(true);
   });
 
-  it("shows editor-only, draft and disk states across a failed library save and retry", async () => {
+  it("keeps the edit and current filter through save failure, retry, return and placement", async () => {
     await vi.waitFor(() => expect(container.textContent).toContain("Custom A"));
     const click = (selector: string) => flushSync(() =>
       (container.querySelector(selector) as HTMLButtonElement).click());
     click(".library-manage");
     click(".device-library-tabs button:last-child");
+    const search = container.querySelector(".custom-filter input")!;
+    flushSync(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!.call(search,"custom a");
+      search.dispatchEvent(new Event("input", {bubbles:true}));
+    });
     click(".custom-record .custom-buttons button");
-    expect(container.textContent).toContain("Device saved to disk");
+    const state = () => container.querySelector(".device-editor-save-state")?.textContent;
+    expect(state()).toBe("Saved");
     click(".editor-pin-index button");
     const input = [...container.querySelectorAll("label")].find(el => el.textContent?.trim() === "Name")!.querySelector("input")!;
     flushSync(() => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!.call(input,"Sense");
       input.dispatchEvent(new Event("input",{bubbles:true}));
     });
-    expect(container.textContent).toContain("Edits only in this editor");
-    click(".device-editor-header-actions button");
-    expect(container.textContent).toContain("Saved to library draft · not on disk");
-    click(".device-editor-back");
-    expect(container.textContent).toContain("Library draft · not saved to disk");
+    expect(state()).toBe("Unsaved changes");
     vi.mocked(window.drawic.saveUserDeviceLibrary).mockRejectedValueOnce(new Error("Write failed"));
-    click(".custom-save .custom-primary");
-    await vi.waitFor(() => expect(container.textContent).toContain("Could not save"));
-    expect(container.textContent).toContain("Library draft · not saved to disk");
-    click(".custom-save .custom-primary");
-    await vi.waitFor(() => expect(container.textContent).toContain("Local library saved to disk"));
-    click(".custom-record .custom-buttons button");
-    expect(container.textContent).toContain("Device saved to disk");
+    click(".device-draft-button");
+    await vi.waitFor(() => expect(state()).toBe("Save failed"));
     expect(container.querySelector(".editor-pin-index")?.textContent).toContain("Sense");
+    const exportCopy = [...container.querySelectorAll("button")].find(el => el.textContent === "Export copy")!;
+    flushSync(() => exportCopy.click());
+    expect(window.drawic.exportDeviceLibrary).toHaveBeenCalledOnce();
+    const backup = vi.mocked(window.drawic.exportDeviceLibrary).mock.calls[0]![0].content;
+    expect(parseDeviceLibraryText(backup).devices[0]!.pins[0]!.name).toBe("Sense");
+    click(".device-draft-button");
+    await vi.waitFor(() => expect(state()).toBe("Saved"));
+    const last = vi.mocked(window.drawic.saveUserDeviceLibrary).mock.calls.at(-1)![0].content;
+    expect(parseDeviceLibraryText(last).devices[0]!.pins[0]!.name).toBe("Sense");
+    click(".device-editor-back");
+    expect(container.querySelector<HTMLInputElement>(".custom-filter input")?.value).toBe("custom a");
+    expect(container.querySelector(".custom-record.is-current")).toBeTruthy();
+    click(".custom-record .custom-buttons button:nth-child(2)");
+    expect(container.querySelector(".device-library-screen")).toBeNull();
+    expect(container.querySelector(".canvas-context")?.textContent).toContain("Custom A");
+  });
+
+  it("leaves the original library intact after a failed clone save followed by discard", async () => {
+    await vi.waitFor(() => expect(container.textContent).toContain("Custom A"));
+    const click = (selector: string) => flushSync(() =>
+      document.querySelector<HTMLButtonElement>(selector)!.click());
+    click(".library-manage");
+    click('[data-device-id="resistor"] button');
+    vi.mocked(window.drawic.saveUserDeviceLibrary).mockRejectedValueOnce(new Error("Write failed"));
+    click(".device-draft-button");
+    await vi.waitFor(() => expect(container.querySelector(".device-editor-save-state")?.textContent).toBe("Save failed"));
+    click(".device-editor-back");
+    click(".device-editor-leave-dialog .modal-actions button:nth-child(2)");
+    click(".device-library-tabs button:last-child");
+    expect(container.querySelectorAll(".custom-record")).toHaveLength(1);
+    expect(container.querySelector(".custom-record")?.textContent).toContain("Custom A");
+    expect(window.drawic.setDocumentDirty).toHaveBeenLastCalledWith(false);
+  });
+
+  it("blocks write after a failed load until a successful retry", async () => {
+    root.unmount();
+    const bridge = createBridge("{");
+    Object.defineProperty(window, "drawic", { configurable: true, value: bridge });
+    root = createRoot(container);
+    flushSync(() => root.render(<App />));
+    flushSync(() => container.querySelector<HTMLButtonElement>(".library-manage")!.click());
+    await vi.waitFor(() => expect(container.textContent).toContain("Saving is disabled"));
+    flushSync(() => vi.mocked(bridge.onCommand).mock.calls.at(-1)![0]("save-project"));
+    expect(bridge.saveUserDeviceLibrary).not.toHaveBeenCalled();
+    expect(bridge.saveProject).not.toHaveBeenCalled();
+    vi.mocked(bridge.loadUserDeviceLibrary).mockResolvedValue(userLibraryText());
+    flushSync(() => container.querySelector<HTMLButtonElement>(".library-unavailable button:last-child")!.click());
+    await vi.waitFor(() => expect(container.querySelector(".device-catalog")?.textContent).toContain("Custom A"));
+    expect(bridge.saveUserDeviceLibrary).not.toHaveBeenCalled();
+  });
+
+  it("does not silently persist a pending duplicate when saving another device", async () => {
+    await vi.waitFor(() => expect(container.textContent).toContain("Custom A"));
+    const click = (selector: string) => flushSync(() =>
+      container.querySelector<HTMLButtonElement>(selector)!.click());
+    click(".library-manage");
+    click(".device-library-tabs button:last-child");
+    click(".custom-record .custom-buttons button:nth-child(3)");
+    expect(container.querySelectorAll(".custom-record")).toHaveLength(2);
+    click(".device-library-tabs button:first-child");
+    click('[data-device-id="resistor"] button');
+    click(".device-draft-button");
+    await vi.waitFor(() => expect(container.querySelector(".device-editor-save-state")?.textContent).toBe("Saved"));
+    const saved = vi.mocked(window.drawic.saveUserDeviceLibrary).mock.calls[0]![0].content;
+    expect(parseDeviceLibraryText(saved).devices.map(d => d.title)).toEqual(["Custom A", "Resistor (custom)"]);
+    click(".device-editor-back");
+    expect(container.querySelectorAll(".custom-record")).toHaveLength(3);
+    expect(container.querySelector(".custom-save")?.textContent).toContain("Unsaved library changes");
+  });
+
+  it("protects the first custom placement from library edits until an explicit undoable refresh", async () => {
+    await vi.waitFor(() => expect(container.textContent).toContain("Custom A"));
+    const click = (selector: string) => flushSync(() =>
+      document.querySelector<HTMLButtonElement>(selector)!.click());
+    const command = (name: import("../src/shared/bridge").AppCommand) =>
+      flushSync(() => vi.mocked(window.drawic.onCommand).mock.calls.at(-1)![0](name));
+    click(".library-manage");
+    click(".device-library-tabs button:last-child");
+    click(".custom-record .custom-buttons button:nth-child(2)");
+    const canvas = container.querySelector(".schematic-canvas")!;
+    Object.defineProperty(canvas, "getScreenCTM", { value: () => ({inverse: () => ({})}) });
+    Object.defineProperty(canvas, "createSVGPoint", {
+      value: () => ({x:0,y:0,matrixTransform: () => ({x:100,y:100})}),
+    });
+    flushSync(() => canvas.dispatchEvent(new MouseEvent("pointerdown", { bubbles:true, button:0 })));
+    flushSync(() => window.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape"})));
+    expect(container.querySelector(".component-node")).toBeTruthy();
+    click(".library-manage");
+    click(".device-library-tabs button:last-child");
+    click(".custom-record .custom-buttons button");
+    const title = [...container.querySelectorAll("label")].find(label => label.textContent?.trim() === "Title")!.querySelector("input")!;
+    flushSync(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!.call(title,"Revised");
+      title.dispatchEvent(new Event("input",{bubbles:true}));
+    });
+    click(".device-draft-button");
+    await vi.waitFor(() => expect(container.querySelector(".device-editor-save-state")?.textContent).toBe("Saved"));
+    click(".device-editor-back");
+    click(".custom-save button");
+    expect(document.body.textContent).toContain("1 instance on 1 page");
+    click('[role="alertdialog"] button:last-child');
+    click('[aria-label="Close device library"]');
+    const savedTitle = () => {
+      command("save-project");
+      const saved = vi.mocked(window.drawic.saveProject).mock.calls.at(-1)![0].content;
+      return parseProjectText(saved).embeddedLibrary?.devices[0]?.title;
+    };
+    expect(savedTitle()).toBe("Revised");
+    command("undo");
+    expect(savedTitle()).toBe("Custom A");
   });
 
   it("keeps the embedded device snapshot in memory after saving a project", async () => {
@@ -234,7 +342,9 @@ describe("App user device library", () => {
     await vi.waitFor(() => expect(bridge.saveProject).toHaveBeenCalledOnce());
     const request = vi.mocked(bridge.saveProject).mock.calls[0]![0];
     expect(parseProjectText(request.content).embeddedLibrary?.devices[0]?.id).toBe("custom-a");
-    await vi.waitFor(() => expect(container.textContent).toContain("Local file synced"));
+    await vi.waitFor(() => expect(bridge.clearRecovery).toHaveBeenCalledWith(document.id));
+    expect(container.querySelector('[aria-label="Unsaved changes"]')).toBeNull();
+    expect(bridge.setDocumentDirty).toHaveBeenLastCalledWith(false);
     flushSync(() =>
       (container.querySelector(".library-manage") as HTMLButtonElement).click(),
     );

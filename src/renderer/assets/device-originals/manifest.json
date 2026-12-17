@@ -1,0 +1,20 @@
+{
+  "collection": "Drawic Originals",
+  "entries": [
+    {
+      "id": "ac-voltage-source",
+      "label": "AC Voltage Source",
+      "category": "source",
+      "file": "ac-voltage-source.svg",
+      "sha256": "2251bb4d576be908b02db6ae66c5bd68aadc99de313cf201df0ff1d82e0ed999",
+      "keywords": ["ac", "ac source", "vac", "vsin", "sin", "sine", "sinusoidal", "alternating voltage", "交流源", "交流电压源", "正弦波"],
+      "electrical": true,
+      "palette": true,
+      "frame": { "x": -30, "y": -30, "width": 60, "height": 60 },
+      "pins": [
+        { "key": "+", "role": "positive", "side": "north" },
+        { "key": "-", "role": "negative", "side": "south" }
+      ]
+    }
+  ]
+}

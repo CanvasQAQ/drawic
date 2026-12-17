@@ -22,14 +22,11 @@ Local implementation agents must begin with [AGENTS.md](AGENTS.md) and
 
 ## Preview status
 
-Version 0.3.2 is an **Unsigned Preview**. The editor uses independent drawing
-pages and a single-file device library, and can produce project, SPICE, SVG, PNG,
-and PDF files. Local MCP can read the active page, place and transform oriented
-devices, and connect pins. Buttons, fields, menus, and dialogs share the light
-and dark themes. Moving a wired device preserves Net Label clearance and the
-fixed junction on a T branch. Spectre/SCS remains unimplemented.
-The capabilities below describe the current source tree; tagged packages may
-lag behind it.
+**0.4.0 is an unreleased development preview.** [Build from source](#development)
+to try the new workspace, copy connected circuit fragments, and trace ERC
+warnings to individual pins. The instructions below describe this source tree.
+The [0.3.2 preview](https://github.com/CanvasQAQ/drawic/releases/tag/v0.3.2-preview)
+has the earlier interface.
 
 Tagged Preview releases publish Windows x64, macOS x64/arm64, and Linux x64
 packages. Windows SmartScreen and macOS Gatekeeper warnings are expected because
@@ -41,21 +38,23 @@ tag such as `v1.0.0` is treated as a formal release.
 
 ## Implemented capabilities
 
-- Searchable, category-filtered symbol library with 109 primary symbols, 11
-  alternate appearances, and continuous placement mode. All device records are
-  stored in one
-  `.drawiclib.json` file, with sanitized themeable artwork, exact pin positions,
-  label anchors, search terms, and SPICE metadata.
-- A device library manager with **Browse** and **Custom** tabs. Custom devices
-  can be drawn in-app with line, polyline, rectangle, circle, ellipse, arc, and
-  text primitives; pins are placed on the frame edge and edited with their
-  direction and role. The user library imports and exports `.drawiclib.json`,
-  and referenced custom devices are embedded in saved project files so a shared
-  project opens without the author's local library.
+- Searchable device library with 110 primary symbols, 11 alternate appearances,
+  category and source filters, recent and common devices, and continuous
+  placement. Built-in records share one `.drawiclib.json` file with sanitized
+  themeable artwork, exact pin positions, label anchors, search terms,
+  and SPICE metadata. Search for `VAC` or `交流源` to place an AC voltage
+  source with a sine-wave symbol, top `+` and bottom `-` pins. The default
+  `AC 1` specifies small-signal excitation. Use `SIN(0 1 1k)` for a time-domain sine.
+- A device library manager with **Browse** and **Custom** tabs. Draw a new
+  symbol or clone an existing one, edit its artwork and pins, then save and
+  place it. Share selected devices or the whole library as `.drawiclib.json`.
+  Saved projects embed the custom devices they use so a recipient can open
+  the drawing without installing your library.
 - Built-in pin directions can be reviewed in the manager’s Browse → Maintenance tools, with the
   same JSON correction export as before.
 - Selection, Shift multi-selection, marquee selection, grid movement, deletion,
-  rotation, and mirroring.
+  rotation, and mirroring. Copy devices, wires, complete nets and drawings
+  between pages of the same project with a placement preview.
 - A compact, hidden-by-default session console for editor activity and errors.
 - Wheel zoom centered on the pointer, `F` fit-to-content, Ctrl+0 reset,
   Space-drag panning, and visible placement previews. `R` rotates a placement
@@ -112,14 +111,20 @@ tag such as `v1.0.0` is treated as a formal release.
   unsaved-work recovery.
 - Save/discard/cancel protection when replacing a dirty document or closing an
   application window.
-- Basic SPICE import and deterministic SPICE export. Unsupported device classes
-  are named in comments instead of being silently converted.
+- Basic SPICE import and deterministic SPICE export. New imports bind net
+  labels directly to pins so moving, rotating, and mirroring devices preserves
+  the named connections. Export comments identify omitted device classes.
 - Self-contained SVG and PNG export, plus a deterministic local PDF built from
   the rasterized diagram.
-- Basic ERC for empty/duplicate references, dangling pins, invalid wire
-  geometry, missing symbols, and conflicting labels.
+- Live electrical rules checks (ERC) for empty or duplicate references,
+  dangling pins, missing label anchors, invalid wire geometry, missing
+  symbols, and conflicting labels.
 - A frameless Windows/Linux shell with custom window controls, native macOS
-  traffic lights, and a locally persisted light/dark/system appearance control.
+  traffic lights, and a light/dark toggle that remembers the choice locally.
+- An optional [local MCP adapter](docs/LOCAL_AGENT.md) to inspect pages and
+  electrical networks, run ERC, edit devices and routing, arrange groups, and
+  copy circuits between pages. Preview a batch before committing it as one
+  undo step. The Agent can undo its latest edit while the revision is current.
 
 ## Development
 
@@ -193,56 +198,109 @@ service, sync, account, telemetry, or update-check request.
 
 ## Interaction notes
 
-- Choose a symbol in the library, then click the canvas repeatedly to place
-  copies. Press Escape to leave placement mode.
-- Open **Manage devices** from the palette to browse, audit, or edit custom
-  devices. **Save device to draft** updates the draft. **Save library to disk**
-  persists it. Returning from an editor with unsaved device edits prompts to save or
-  discard. Existing project snapshots change only when **Refresh project
-  devices** is selected.
-- The Wire tool supports click-start, move preview, and click-finish. Clicking a
-  device port before and after creates a wire bound to both ports.
-- The wheel zooms around the pointer. `F` fits the drawing, Ctrl+0 resets the
-  view, and holding Space while dragging pans.
-- The title-bar appearance selector offers Light, Dark and System; its adjacent button switches between Light and Dark. The
-  choice is remembered locally.
-- Select any wire and use the Net color control in Properties to recolor the
-  complete Net.
-- Select a wire to reveal a routing handle on every orthogonal segment. Handles
-  remain available on pin-bound segments and add doglegs without detaching the
-  electrical endpoint.
-- Double-click text, a net label, a shape label, or a component reference/value
-  to edit it in place. New text opens its editor immediately; labels and shapes
-  can be dragged directly.
-- New components show their Reference Name and hide Value. Select a component
-  label to edit its font scale, weight, style, script, color, visibility, or
-  manual position. Agent callers can request collision-avoiding placement.
-- Component Names, Text annotations, and shape labels (including Notes) share
-  a rich-text editor. Select characters to apply bold, italic, subscript, or
-  superscript to just that part of the label.
-- Press `C`, then left-click a device to choose the copy source and reveal its
-  preview. A second left-click places the copy and exits Duplicate mode.
-  Ctrl-dragging a device copies it directly at the drag destination.
-- Device pins snap to nearby Wires during placement and at drag release; a pin
-  that lands on a Wire joins that Net, while pins merely crossed during a drag
-  do not connect until release.
-- `U` and `Ctrl+Z`/`Cmd+Z` undo; `U` is ignored while typing in a field.
-- The Mirror toolbar action flips horizontally; Flip V flips vertically and
-  repositions default Name labels from the transformed world-space ink bounds.
-- A new wire endpoint deliberately snapped onto another wire creates an explicit
-  junction. Passive crossing or endpoint overlap stays separate and renders as a
-  hop.
-- Net labels render in their Net color with a page-colored halo above the wire;
-  identical names merge their networks, and labels move independently along the
-  sheet.
-- Drag with the right mouse button to draw a focus rectangle and fit the view to
-  that region.
-- Drag a component to move selected components. Hold Shift while dragging to
-  constrain movement to one axis.
-- Hold Shift while selecting to add or remove an item.
-- Menu commands provide Save, Save As, Undo, Redo, Delete, Rotate, Mirror,
-  Import SPICE, Export SPICE, and diagram export.
-- Press Backspace or Delete to remove the current selection, including on macOS.
+**Devices** opens on the left. The **Properties** inspector and **Log** start
+closed. The bottom bar holds page tabs, ERC, Log, zoom, fit and grid controls.
+Use the title bar for file commands, drawing tools, export and theme switching.
+
+### Find and place a device
+
+Press `/` to focus **Search devices**. Use ↑, ↓ and `Enter` to choose
+a result, or click its symbol. Click the canvas repeatedly to place copies.
+Press `R` to rotate the preview and choose **Done** or press `Esc` to finish.
+Clear the search to see recently placed devices and common symbols.
+
+### Create or adapt a device
+
+Open **Manage devices** at the bottom of the palette.
+
+1. Choose **Custom → New device** to draw a symbol, or find a symbol in
+   **Browse** and choose **Clone**. The original stays intact. For a device
+   you already own, choose **Edit** in **Custom**.
+2. Select artwork or pins to edit them. A cloned SVG keeps its original
+   paths and can also contain new shapes. Each pin needs a unique connection
+   key. Renaming a pin's display text preserves its connections.
+3. Choose **Save device** to write just this record to the local library.
+   Use **Place** to return to the drawing with the saved symbol.
+
+In **Custom**, **Save library to disk** writes all pending changes, including
+imports, duplicates and deletions. Check the records you want to export or
+leave them unchecked to export the whole library.
+
+Saved projects keep a snapshot of the symbols they use. Choose **Refresh
+project devices** in **Custom** to review the affected pages and apply
+library edits, including pending changes, to the open project. A single undo
+reverts the refresh. If a wire or net label still uses a removed pin, Drawic leaves the project
+unchanged and identifies the attachment. Restore the pin key or change that
+connection before retrying.
+
+### Connect and inspect
+
+Press `W` and click the first pin. Move the pointer to preview the route.
+A square identifies a pin, a filled dot marks a wire connection and a hollow
+circle indicates an open end. Click to finish. Use **Junction** to join
+crossing wires. An ordinary crossing stays separate.
+
+Press `V` for **Select**. With the inspector closed, selecting a device shows
+its **Value** near the bottom of the canvas. Selecting a wire shows the
+**Net** name and connected pins. Edit a field and press `Enter` to apply it.
+Open **More properties** for rotation, horizontal **Mirror**, **Flip V**, wire
+color and other settings appropriate to the selection.
+
+- Drag a wire's segment handle to reshape the route while its pins stay bound.
+  Dropping a device pin on a wire joins that network.
+- Double-click labels, text or shape captions to edit them in place. Select
+  characters in a reference, text object or shape caption to apply bold,
+  italic, subscript or superscript. New devices show the reference and hide
+  the value by default.
+- Use **Net Label** to name a wire. Matching net names on the same page
+  connect electrically.
+- Click **ERC** in the bottom bar to inspect active-page issues. Choose a
+  dangling-pin warning to reveal that pin and click **Wire** to start there.
+
+### Reuse a circuit
+
+1. Drag a selection box or Shift-click objects. Selecting devices includes
+   their internal wiring and attached labels. Select a wire explicitly to
+   keep its entire path, or right-click it and choose **Select net** to
+   include its branches. Ends attached to unselected devices become open.
+2. Press `Ctrl/Cmd+C`. Stay on this page or switch to another page in the
+   same project. Press `Ctrl/Cmd+V` or right-click empty space and choose
+   **Paste**.
+3. Move the preview and click to place it. If a pin would accidentally
+   connect to an existing wire, move to a clear spot. Press `Esc` to cancel.
+   Paste again for another copy. One undo removes one placement.
+
+Pasting preserves available references and net names. On a conflict Drawic
+assigns a fresh reference or a suffix such as `OUT_2`. SPICE ground `0`
+keeps its name.
+
+For a quick copy beside the original, select multiple devices and press
+`C` or choose **Duplicate**. This keeps the wiring between selected devices
+and trims branches leading out of the selection.
+
+To place a single device copy at a specific point, press `C`, click the
+source, then click the destination. You can also Ctrl-drag or Cmd-drag a
+device to copy it or the selection it belongs to.
+
+### Shortcuts and files
+
+| Action | Control |
+| --- | --- |
+| Select, wire, add a note | `V`, `W`, `N` |
+| Pan or zoom | Space-drag or scroll at the pointer |
+| Fit the drawing or frame a region | `F` or drag with the right mouse button |
+| Toggle grid or reset zoom | `G` or `Ctrl/Cmd+0` |
+| Constrain device movement to one axis | Shift-drag |
+| Copy selection or preview a paste | `Ctrl/Cmd+C` or `Ctrl/Cmd+V` |
+| Duplicate | `C` |
+| Undo | `U` or `Ctrl/Cmd+Z` |
+| Redo | `Ctrl/Cmd+Shift+Z` |
+| Delete selection | Backspace or Delete |
+| Save or save as | `Ctrl/Cmd+S` or `Ctrl/Cmd+Shift+S` |
+
+Use **File → Import SPICE…** to add the netlist as a new page.
+**Export** previews the active page and saves SVG, PNG, PDF or SPICE.
+Keep the `.drawic.json` project for further edits.
 
 ## Security and offline behavior
 
@@ -256,8 +314,11 @@ service, sync, account, telemetry, or update-check request.
 
 ## Known limitations
 
-- PDF is a raster-backed PDF, not a vector or searchable PDF.
-- Electrical simulation is not embedded; Drawic exports text netlists.
+- PDF uses a raster image with no searchable text.
+- Drawic exports text netlists. Spectre/SCS and electrical simulation remain
+  outside the current feature set.
+- Earlier SPICE imports saved as coordinate-only labels retain their original
+  behavior. Reimport the source netlist on a new page for pin-bound labels.
 - Devices outside the basic SPICE mapping are visually editable but explicitly
   omitted on SPICE export.
 - Page artwork is independent; electrical connectivity is never inferred
@@ -272,5 +333,3 @@ Original Drawic source is MIT licensed. Bundled static device artwork has a
 separate owner-authorized distribution basis documented in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Third-party software licenses
 remain with their respective projects.
-
-Local MCP setup and editing rules are documented in [Local Agent editing](docs/LOCAL_AGENT.md).

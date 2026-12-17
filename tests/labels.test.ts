@@ -1,12 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
   addComponent,
+  duplicateNode,
+  duplicateSelection,
   mirrorSelection,
   mirrorSelectionVertical,
   moveNodes,
   rotateSelection,
+  resetNodeLabelStyle,
   updateNode,
   updateNodeLabel,
+  updateNodeReferenceLabel,
   updateDocumentTypography,
 } from "../src/core/editor";
 import {
@@ -35,12 +39,17 @@ import {
   NAME_BASE_FONT_SIZE,
   defaultLabelSide,
   effectiveNameFontSize,
+  effectiveValueFontSize,
+  NAME_CAP_HEIGHT_RATIO,
+  SUBSCRIPT_SCALE,
+  SUBSCRIPT_BASELINE_DROP,
   layoutNodeLabels,
   labelTextBounds,
   nodeInkBounds,
   parseReferenceAppearance,
 } from "../src/core/labels";
-import { addTestWire, testLibrary, twoPinSymbol } from "./fixtures";
+import { componentLabelRuns, referenceFromRichTextRuns } from "../src/core/richText";
+import { addTestWire, groundSymbol, testLibrary, twoPinSymbol } from "./fixtures";
 
 const nmosSymbol: SymbolDefinition = {
   id: "nmos",
@@ -269,6 +278,65 @@ describe("component Name label layout", () => {
       { text: "TAIL", role: "subscript" },
     ]);
     expect(parseReferenceAppearance("NMOS")).toEqual([{ text: "NMOS", role: "plain" }]);
+  });
+
+  it.each(["GND1", "VDD12", "U3", "Vref004", "R1", "OA10"])(
+    "uses all letters and just the numeric subscript for newly placed %s",
+    (reference) => {
+      const doc = addComponent(createDocument({ pageId: "p" }), "p", {
+        id: "a", symbol: groundSymbol, reference, point: { x: 30, y: 40 },
+      });
+      const loaded = parseProjectText(serializeProject(doc)).pages[0]!.nodes[0]!;
+      const runs = componentLabelRuns("reference", loaded.reference, loaded.labelLayout?.reference);
+      expect(runs).toEqual([
+        { text: reference.replace(/\d+$/, ""), bold: true, italic: true, script: "normal" },
+        { text: reference.match(/\d+$/)![0], bold: true, italic: false, script: "subscript" },
+      ]);
+      expect(referenceFromRichTextRuns(runs)).toBe(reference);
+    },
+  );
+
+  it("keeps legacy names unchanged, including after a transform and save", () => {
+    const doc = createDocument({ pageId: "p" });
+    const page = doc.pages[0]!;
+    const ground = node("ground", { reference: "GND1" });
+    page.nodes.push({ ...ground, labelLayout: layoutNodeLabels(ground, groundSymbol, page) });
+    const rotated = rotateSelection(doc, "p", [{ kind: "node", id: ground.id }], testLibrary);
+    const reloaded = parseProjectText(serializeProject(rotated)).pages[0]!.nodes[0]!;
+    expect(reloaded.labelLayout?.reference?.richText).toBeUndefined();
+    expect(componentLabelRuns("reference", reloaded.reference, reloaded.labelLayout?.reference))
+      .toEqual([{ text: "GND1", bold: false, italic: false, script: "normal" }]);
+    expect(parseReferenceAppearance("VDD1")[0]?.text).toBe("V");
+  });
+
+  it("updates stored numbers on rename or copy and preserves explicit rich styling", () => {
+    const initial = addComponent(createDocument({ pageId: "p" }), "p", {
+      id: "a", symbol: groundSymbol, point: { x: 30, y: 40 },
+    });
+    const originalRuns = initial.pages[0]!.nodes[0]!.labelLayout!.reference!.richText!;
+    expect(originalRuns.map(run => run.text)).toEqual(["GND", "1"]);
+    const custom = updateNodeReferenceLabel(initial, "p", "a", "GND1", [
+      { ...originalRuns[0]!, italic: false },
+      { ...originalRuns[1]!, color: "#336699", script: "superscript" },
+    ]);
+    const copy = duplicateNode(custom, "p", "a", { x: 70, y: 40 }, testLibrary, "b");
+    const block = duplicateSelection(custom, "p", [{ kind: "node", id: "a" }], testLibrary);
+    for (const doc of [copy, block.document]) {
+      const copied = parseProjectText(serializeProject(doc)).pages[0]!.nodes[1]!;
+      expect(copied.reference).toBe("GND2");
+      expect(copied.labelLayout?.reference?.richText).toEqual([
+        { ...originalRuns[0]!, italic: false },
+        { ...originalRuns[1]!, text: "2", color: "#336699", script: "superscript" },
+      ]);
+    }
+    const reset = resetNodeLabelStyle(custom, "p", "a", "reference", testLibrary);
+    expect(reset.pages[0]!.nodes[0]!.labelLayout?.reference?.richText).toEqual(originalRuns);
+    const renamed = updateNode(reset, "p", "a", { reference: "VDD31" }, testLibrary);
+    expect(renamed.pages[0]!.nodes[0]!.labelLayout?.reference?.richText?.map(run => run.text))
+      .toEqual(["VDD", "31"]);
+    const plain = updateNode(renamed, "p", "a", { reference: "BIAS" });
+    expect(plain.pages[0]!.nodes[0]!.labelLayout?.reference?.richText).toBeUndefined();
+    expect(originalRuns.map(run => run.text)).toEqual(["GND", "1"]);
   });
 
   it("orders Name before Value and lets Value occupy Name's slot when Name is hidden", () => {
@@ -695,6 +763,26 @@ describe("component Name integration", () => {
     const value = symbolLabelPosition(component, nmosSymbol, "value");
     expect(value.point.y).toBeGreaterThan(name.point.y);
     expect(value.anchor).toBe(name.anchor);
+  });
+
+  it("clears subscripted indices when scaling labels and leaves manual positions alone", () => {
+    const initial = addComponent(createDocument({ pageId: "p" }), "p", {
+      id: "r", symbol: twoPinSymbol, point: { x: 90, y: 100 }, reference: "R12", value: "100k", showValue: true,
+    });
+    const largerValue = updateNodeLabel(initial, "p", "r", "value", { fontSizeScale: 1.6 }, testLibrary);
+    const scaled = updateDocumentTypography(largerValue, { scale: 2 }, testLibrary);
+    for (const doc of [initial, largerValue, scaled]) {
+      const labels = doc.pages[0]!.nodes[0]!.labelLayout!;
+      const lowestIndex = labels.reference!.position!.y +
+        effectiveNameFontSize(labels.reference, doc.typography) * SUBSCRIPT_SCALE * SUBSCRIPT_BASELINE_DROP;
+      const topOfValue = labels.value!.position!.y -
+        effectiveValueFontSize(labels.value, doc.typography) * NAME_CAP_HEIGHT_RATIO;
+      expect(topOfValue - lowestIndex).toBeGreaterThan(2);
+    }
+    const position = { x: 178, y: 181 };
+    const manual = updateNodeLabel(scaled, "p", "r", "value", { placement: "manual", position }, testLibrary);
+    const reset = updateDocumentTypography(manual, { scale: 1 }, testLibrary);
+    expect(reset.pages[0]!.nodes[0]!.labelLayout!.value!.position).toEqual(position);
   });
 
   it("updates document-level typography without touching electrical names", () => {

@@ -102,6 +102,7 @@ export interface DeviceArtworkValidationOptions {
   pinGrid?: number;
   shapeGrid?: number;
   pinGridExemptIds?: ReadonlySet<string>;
+  originalPins?: readonly DevicePinLike[];
 }
 
 /** Keep editable geometry on the artwork grid, including after resizing. */
@@ -733,6 +734,21 @@ export function translatePin(
   return { ...pin, x: pin.x + delta.x, y: pin.y + delta.y };
 }
 
+export function validatePinIdentities(pins: readonly DevicePinLike[]): string[] {
+  const errors: string[] = [];
+  const ids = new Set<string>();
+  const keys = new Set<string>();
+  for (const pin of pins) {
+    if (!pin.id.trim()) errors.push("Every pin needs an id.");
+    else if (ids.has(pin.id)) errors.push(`Duplicate pin id ${pin.id}.`);
+    if (!pin.key.trim()) errors.push(`Pin ${pin.id} needs a key.`);
+    else if (keys.has(pin.key)) errors.push(`Duplicate pin key ${pin.key} on pin ${pin.id}.`);
+    ids.add(pin.id);
+    keys.add(pin.key);
+  }
+  return errors;
+}
+
 export function validateDeviceArtwork(
   shapes: readonly DeviceArtworkShape[],
   pins: readonly DevicePinLike[],
@@ -768,19 +784,18 @@ export function validateDeviceArtwork(
       errors.push(`Shape ${shape.id} must sit on the ${options.shapeGrid}-unit grid.`);
     }
   }
-  const pinIds = new Set<string>();
+  errors.push(...validatePinIdentities(pins));
+  const originalPins = new Map(options.originalPins?.map(pin => [pin.id, pin]));
   const pinPoints = new Set<string>();
   const halfWidth = frame.width / 2;
   const halfHeight = frame.height / 2;
   const pinGrid = options.pinGrid ?? 0;
+  // Imported pins can be off-grid. Moving one axis need not disturb the other.
+  const offGrid = (value: number, original?: number) =>
+    (original === undefined || Math.abs(value - original) > 1e-6) &&
+    Math.abs(value / pinGrid - Math.round(value / pinGrid)) > 1e-6;
   for (const pin of pins) {
-    if (pinIds.has(pin.id)) {
-      errors.push(`Duplicate pin id ${pin.id}.`);
-    }
-    pinIds.add(pin.id);
-    if (!pin.id.trim()) {
-      errors.push("Every pin needs an id.");
-    }
+    const original = originalPins.get(pin.id);
     if (!pin.name.trim()) {
       errors.push(`Pin ${pin.id} needs a name.`);
     }
@@ -794,8 +809,7 @@ export function validateDeviceArtwork(
     }
     if (
       pinGrid > 0 && !options.pinGridExemptIds?.has(pin.id) &&
-      (Math.abs(pin.x / pinGrid - Math.round(pin.x / pinGrid)) > 1e-6 ||
-        Math.abs(pin.y / pinGrid - Math.round(pin.y / pinGrid)) > 1e-6)
+      (offGrid(pin.x, original?.x) || offGrid(pin.y, original?.y))
     ) {
       errors.push(`Pin ${pin.id} must sit on the ${pinGrid}-unit grid.`);
     }

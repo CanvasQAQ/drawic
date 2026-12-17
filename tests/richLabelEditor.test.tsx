@@ -3,9 +3,23 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 import { RichLabelEditor } from "../src/renderer/components/RichLabelEditor";
+import { DEFAULT_SERIF_FONT_STACK, NAME_BASE_FONT_SIZE } from "../src/core/labels";
 import type { RichTextRun } from "../src/core/model";
 
 describe("rich Name editor", () => {
+  it("refreshes the editor and preview after an external renumber or undo", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    for (const reference of ["R1", "R42", "R1"]) {
+      flushSync(() => root.render(<RichLabelEditor reference={reference} onCommit={vi.fn()} />));
+      expect(container.querySelector(".rich-text-content")?.textContent).toBe(reference);
+      expect(container.querySelector(".reference-parts-preview")?.textContent).toBe(reference);
+    }
+    root.unmount();
+    container.remove();
+  });
+
   it("renders independent multi-character Base and Subscript runs", () => {
     const runs: RichTextRun[] = [
       { text: "XU", bold: true, italic: true, script: "normal" },
@@ -18,7 +32,8 @@ describe("rich Name editor", () => {
       root.render(
         <RichLabelEditor
           reference="XU_TAIL"
-          storedRuns={runs}
+          layout={{ hidden: false, offset: { x: 0, y: 0 }, richText: runs, fontSizeScale: 1.5 }}
+          typography={{ family: "serif", scale: 2 }}
           onCommit={vi.fn()}
         />,
       ),
@@ -26,6 +41,10 @@ describe("rich Name editor", () => {
     const editor = container.querySelector('[aria-label="Editable component Name"]')!;
     expect(editor.textContent).toBe("XUTAIL");
     expect(editor.querySelector("sub")?.textContent).toBe("TAIL");
+    const preview = container.querySelector(".reference-parts-preview")!;
+    expect(preview.getAttribute("viewBox")).toBe("0 0 660 144");
+    expect(preview.querySelector("text")?.getAttribute("font-family")).toBe(DEFAULT_SERIF_FONT_STACK);
+    expect(Number(preview.querySelector("text")?.getAttribute("font-size"))).toBeCloseTo(NAME_BASE_FONT_SIZE * 3);
     expect(
       container.querySelector('[aria-label="Subscript selected text"]'),
     ).not.toBeNull();

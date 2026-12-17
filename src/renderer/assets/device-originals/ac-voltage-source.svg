@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-30 -30 60 60" width="60" height="60">
+  <title>AC Voltage Source</title>
+  <g fill="none" stroke="currentColor" stroke-width="1.6">
+    <line x1="0" y1="-20" x2="0" y2="-11"/>
+    <circle cx="0" cy="0" r="11"/>
+    <path d="M -7.2 0 C -6 -2 -4.8 -3.8 -3.6 -3.8 C -2.4 -3.8 -1.2 -2 0 0 C 1.2 2 2.4 3.8 3.6 3.8 C 4.8 3.8 6 2 7.2 0" stroke-linecap="round"/>
+    <line x1="0" y1="11" x2="0" y2="20"/>
+  </g>
+</svg>

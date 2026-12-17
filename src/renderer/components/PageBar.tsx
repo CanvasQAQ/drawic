@@ -1,3 +1,4 @@
+import { Icon } from "./Icons";
 import { Button, IconButton } from "../ui";
 import React, { useCallback, useRef, useState } from "react";
 import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
@@ -48,6 +49,10 @@ export function PageBar({
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
   const [menu, setMenu] = useState<PageMenuState | null>(null);
+
+  React.useLayoutEffect(() => {
+    tabRefs.current.get(activePageId)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [activePageId]);
 
   const indexOf = (pageId: string): number =>
     pages.findIndex((page) => page.id === pageId);
@@ -175,10 +180,6 @@ export function PageBar({
 
   return (
     <nav className="page-bar" aria-label="Drawing pages">
-      <div className="page-bar-heading">
-        <span className="eyebrow">Pages</span>
-        <span>{pages.length}</span>
-      </div>
       <div
         ref={tablistRef}
         className="page-tabs"
@@ -186,7 +187,7 @@ export function PageBar({
         aria-label="Drawing pages"
       >
         {pages.map((page, index) => (
-          <Button variant={page.id === activePageId ? "solid" : "soft"}
+          <Button variant={page.id === activePageId && pages.length > 1 ? "soft" : "ghost"}
             key={page.id}
             ref={(element) => {
               if (element) {
@@ -250,11 +251,12 @@ export function PageBar({
             }}
             title={`${page.name} — page ${index + 1}`}
           >
-            <span className="page-index">{index + 1}</span>
+            <Icon name="page" width={14} height={14} />
             <span>{page.name}</span>
           </Button>
         ))}
-        <IconButton variant="soft"
+      </div>
+      <IconButton variant="ghost"
           type="button"
           className="page-add"
           onClick={onAdd}
@@ -262,8 +264,7 @@ export function PageBar({
           aria-label="Add page"
         >
           +
-        </IconButton>
-      </div>
+      </IconButton>
       {menu ? (
         <ContextMenu
           x={menu.x}
