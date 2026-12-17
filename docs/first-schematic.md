@@ -3,9 +3,10 @@
 Connect two resistors on a blank page, save the drawing as an editable Drawic
 project, and export an SVG you can open in a browser.
 
-This guide uses the **0.4.0 development preview**. [Build and start the desktop
-app from source](../README.md#development) for this interface. The browser
-preview can exercise drawing gestures but cannot save or export files.
+This guide uses the [0.4.0 desktop preview](https://github.com/CanvasQAQ/drawic/releases/tag/v0.4.0-preview).
+On Windows x64, run the file ending in `-setup.exe` and open Drawic from
+the Start menu. You can also [build from source](../README.md#development).
+The browser preview supports drawing gestures but cannot save or export files.
 
 ## Place two resistors
 

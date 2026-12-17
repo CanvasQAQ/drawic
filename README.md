@@ -22,18 +22,20 @@ Local implementation agents must begin with [AGENTS.md](AGENTS.md) and
 
 ## Preview status
 
-**0.4.0 is an unreleased development preview.** [Build from source](#development)
-to try the new workspace, copy connected circuit fragments, and trace ERC
-warnings to individual pins. The instructions below describe this source tree.
-The [0.3.2 preview](https://github.com/CanvasQAQ/drawic/releases/tag/v0.3.2-preview)
-has the earlier interface.
+[Download Drawic 0.4.0 Preview](https://github.com/CanvasQAQ/drawic/releases/tag/v0.4.0-preview)
+or read the [release notes](docs/release-notes-v0.4.0-preview.md).
 
-Tagged Preview releases publish Windows x64, macOS x64/arm64, and Linux x64
-packages. Windows SmartScreen and macOS Gatekeeper warnings are expected because
-no signing identities are configured. Verify downloads against
-`SHA256SUMS.txt`.
+- **Windows x64** · Download the [setup wizard](https://github.com/CanvasQAQ/drawic/releases/download/v0.4.0-preview/Drawic-0.4.0-Unsigned-Preview-windows-x64-setup.exe).
+  Close any running copy of Drawic, run the installer, then open Drawic from
+  the Start menu. The wizard defaults to the current user and lets you choose
+  the installation folder.
+- **macOS** · Choose a DMG or ZIP for Apple silicon (arm64) or Intel (x64).
+- **Linux x64** · Choose the AppImage or DEB.
 
-Use tags such as `v0.3.2-preview` for Preview releases. A plain semantic version
+All packages are unsigned. Verify your download against `SHA256SUMS.txt`.
+Windows SmartScreen or macOS Gatekeeper may display a warning.
+
+Use tags such as `v0.4.0-preview` for Preview releases. A plain semantic version
 tag such as `v1.0.0` is treated as a formal release.
 
 ## Implemented capabilities
@@ -323,7 +325,7 @@ Keep the `.drawic.json` project for further edits.
   omitted on SPICE export.
 - Page artwork is independent; electrical connectivity is never inferred
   between pages.
-- All 0.3 packages are unsigned.
+- All 0.4.0 preview packages are unsigned.
 - Windows SmartScreen and macOS Gatekeeper warnings remain until trusted signing
   identities and notarization are configured.
 

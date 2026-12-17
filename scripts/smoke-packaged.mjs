@@ -18,7 +18,7 @@ const macCandidates =
 const macExecutable = macCandidates.find((candidate) => existsSync(candidate));
 const executable =
   platform === "win32"
-    ? resolve("release/win-unpacked/Drawic.exe")
+    ? resolve(process.env.DRAWIC_WINDOWS_INSTALL_DIR ?? "release/win-unpacked", "Drawic.exe")
     : platform === "darwin"
       ? macExecutable
       : resolve("release/linux-unpacked/drawic");

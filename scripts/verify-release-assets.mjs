@@ -16,7 +16,7 @@ const sums = (await readFile(resolve("release/SHA256SUMS.txt"), "utf8"))
 await access(resolve("release/UNSIGNED-RELEASE.txt"));
 
 const expectedNames = [
-  /^Drawic-.+-Unsigned-Preview-windows-x64\.zip$/,
+  /^Drawic-.+-Unsigned-Preview-windows-x64-setup\.exe$/,
   /^Drawic-.+-Unsigned-Preview-macos-x64\.dmg$/,
   /^Drawic-.+-Unsigned-Preview-macos-arm64\.dmg$/,
   /^Drawic-.+-Unsigned-Preview-macos-x64\.zip$/,

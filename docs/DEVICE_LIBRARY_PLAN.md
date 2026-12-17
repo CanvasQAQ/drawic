@@ -2,7 +2,7 @@
 
 Status: implemented, 2026-11-01
 
-Progress: PR 1–4 are implemented. No release has been tagged for this work.
+PR 1–4 are implemented.
 
 Related: [ADR 001](adr/001-layered-security.md),
 [ADR 005](adr/005-pages-and-single-file-device-library.md),
@@ -10,7 +10,7 @@ Related: [ADR 001](adr/001-layered-security.md),
 [DEVICE_PIN_AUDIT.md](DEVICE_PIN_AUDIT.md), and
 [AGENT_WORKFLOW.md](AGENT_WORKFLOW.md).
 
-This is the original implementation plan. The 0.4 development preview adds
+This is the original implementation plan. The 0.4.0 preview adds
 direct single-device saves, editable SVG clones, selected-device exports
 and pin checks during project refresh. See the
 [current workflow](../README.md#create-or-adapt-a-device) and

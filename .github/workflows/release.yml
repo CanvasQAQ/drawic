@@ -46,22 +46,34 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
-      - name: Build Windows ZIP
-        shell: bash
-        run: npx electron-builder --win zip --x64 --publish never
-      - name: Package smoke test
-        shell: bash
-        run: npm run smoke:packaged
-      - name: Collect Windows artifacts
-        shell: bash
+      - name: Build Windows x64 installer
+        run: npx electron-builder --win nsis --x64 --publish never
+      - name: Install, smoke test and uninstall Drawic
+        shell: pwsh
+        timeout-minutes: 5
         run: |
-          mkdir -p artifacts
-          find release -maxdepth 1 -type f -name 'Drawic-*-windows-x64.zip' -exec cp {} artifacts/ \;
-          test "$(find artifacts -maxdepth 1 -type f -name '*.zip' | wc -l)" -eq 1
+          $setup = @(Get-ChildItem release -File -Filter 'Drawic-*-windows-x64-setup.exe')
+          if ($setup.Count -ne 1) { throw "Expected exactly one Windows installer" }
+          $dir = Join-Path $env:RUNNER_TEMP 'Drawic'
+          $uninstaller = Join-Path $dir 'Uninstall Drawic.exe'
+          # NSIS requires /D to be the final argument, without inner quotes.
+          $install = Start-Process -FilePath $setup[0].FullName -ArgumentList "/S /currentuser /D=$dir" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Installer exited with $($install.ExitCode)" }
+          if (!(Test-Path -LiteralPath $uninstaller)) { throw "Missing Drawic uninstaller" }
+          try {
+            $env:DRAWIC_WINDOWS_INSTALL_DIR = $dir
+            npm run smoke:packaged
+            if ($LASTEXITCODE -ne 0) { throw "Installed Drawic failed the smoke test" }
+          } finally {
+            $remove = Start-Process -FilePath $uninstaller -ArgumentList '/S /currentuser' -Wait -PassThru
+            if ($remove.ExitCode -ne 0 -or (Test-Path -LiteralPath (Join-Path $dir 'Drawic.exe'))) {
+              throw "Drawic uninstall failed"
+            }
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x64
-          path: artifacts/*.zip
+          path: release/Drawic-*-windows-x64-setup.exe
           if-no-files-found: error
 
   package-macos:
@@ -151,7 +163,7 @@ jobs:
           Drawic ${GITHUB_REF_NAME} is unsigned.
 
           This release provides:
-          - Windows x64 ZIP
+          - Windows x64 installer (setup.exe)
           - macOS x64 and arm64 DMG/ZIP
           - Linux x64 AppImage/DEB
 

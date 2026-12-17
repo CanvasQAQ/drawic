@@ -9,8 +9,8 @@ to this document.
 
 Drawic is a local-first desktop editor for schematic and free-form drawing. It
 uses independent pages and a single-file device library. The current source
-version is authoritative in `package.json`. The 0.4.0 development preview
-described here is unreleased. Use the source build for UI checks.
+version is authoritative in `package.json`. See the [0.4.0 preview notes](release-notes-v0.4.0-preview.md)
+for the current desktop packages. Use the source build for UI checks.
 
 The **Devices** palette opens by default. **Properties** and **Log** start
 closed. The title bar contains **File**, drawing tools and **Export**. Page tabs,
@@ -486,8 +486,11 @@ not needed after `npm run build`, which uses the default permissions for
 `dist/`.
 
 Tagged distribution packages are produced on native Windows, macOS, and Linux
-runners: Windows x64 ZIP, macOS x64/arm64 DMG/ZIP, and Linux x64 AppImage/DEB.
-Each platform package smoke test runs in CI before publishing.
+runners. Windows x64 uses an NSIS setup wizard. macOS x64/arm64 ships DMG/ZIP
+and Linux x64 ships AppImage/DEB. Each platform runs a smoke test before
+publishing. Windows CI installs the setup EXE into a temporary folder, sets
+`DRAWIC_WINDOWS_INSTALL_DIR` for the smoke test, and checks uninstallation.
+For local directory builds the smoke test defaults to `release/win-unpacked`.
 
 Release assembly:
 

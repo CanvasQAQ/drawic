@@ -93,13 +93,20 @@
       "icon": "build/icon.ico",
       "target": [
         {
-          "target": "zip",
+          "target": "nsis",
           "arch": [
             "x64"
           ]
         }
       ],
-      "artifactName": "Drawic-${version}-Unsigned-Preview-windows-${arch}.${ext}"
+      "artifactName": "Drawic-${version}-Unsigned-Preview-windows-${arch}-setup.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
     },
     "mac": {
       "icon": "build/icon.icns",
